@@ -59,3 +59,14 @@ def fingerprint(public_key) -> str:
     der = public_key.publickey().export_key(format="DER")
     h = hashlib.new(config.HASH_NAME, der).hexdigest().upper()
     return ":".join(h[i:i + 4] for i in range(0, len(h), 4))
+
+def verify_file_digest(path, expected_hex) -> bool:
+    """Hash a file in chunks and compare with the expected hex digest in constant time."""
+    if not isinstance(expected_hex, str):
+        raise CryptoError("expected digest must be a hex string")
+    try:
+        expected = bytes.fromhex(expected_hex.strip())
+    except ValueError:
+        return False
+    actual = bytes.fromhex(sha256_file(path))
+    return hmac.compare_digest(actual, expected)

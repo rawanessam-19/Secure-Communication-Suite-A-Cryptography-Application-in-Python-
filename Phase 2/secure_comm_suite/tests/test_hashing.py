@@ -81,6 +81,18 @@ class HashingTests(unittest.TestCase):
         with self.assertRaises(CryptoError):
             h.fingerprint(object())
 
+    def test_verify_file_digest_match_and_modified(self):
+        data = os.urandom(100_000)
+        path = self._temp_file(data)
+        self.assertTrue(h.verify_file_digest(path, h.sha256_hex(data)))
+        modified = bytes([data[0] ^ 1]) + data[1:]
+        self.assertFalse(h.verify_file_digest(path, h.sha256_hex(modified)))
+        self.assertFalse(h.verify_file_digest(path, "not hex"))
+
+    def test_verify_file_digest_missing_file_raises(self):
+        with self.assertRaises(CryptoError):
+            h.verify_file_digest("this_file_does_not_exist.bin", EMPTY_DIGEST)
+
 
 if __name__ == "__main__":
     unittest.main()
