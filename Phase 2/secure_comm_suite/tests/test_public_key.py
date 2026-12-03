@@ -1,9 +1,11 @@
 import unittest
 
 from Crypto.PublicKey import RSA
+from Crypto.Random import get_random_bytes
 
+import config
 from crypto import public_key as pk
-from crypto.errors import CryptoError, KeyLoadError
+from crypto.errors import CryptoError, KeyLoadError, KeyWrapError
 
 
 class PublicKeyTests(unittest.TestCase):
@@ -71,6 +73,87 @@ class PublicKeyTests(unittest.TestCase):
             pk.export_private(self.alice, "")
         with self.assertRaises(CryptoError):
             pk.export_private(self.alice.publickey(), "passphrase")
+
+
+class KeyWrapTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.bob = pk.generate_keypair()
+        cls.eve = pk.generate_keypair()
+
+    def setUp(self):
+        self.session_key = get_random_bytes(config.AES_KEY_BYTES)
+
+    def test_wrap_unwrap_round_trip(self):
+        wrapped = pk.wrap_session_key(self.session_key, self.bob.publickey())
+        self.assertEqual(len(wrapped), 256)  # RSA-2048 modulus size
+        self.assertNotIn(self.session_key, wrapped)
+        self.assertEqual(pk.unwrap_session_key(wrapped, self.bob), self.session_key)
+
+    def test_all_aes_key_sizes(self):
+        for size in (16, 24, 32):
+            key = get_random_bytes(size)
+            wrapped = pk.wrap_session_key(key, self.bob.publickey())
+            self.assertEqual(pk.unwrap_session_key(wrapped, self.bob), key)
+
+    def test_wrapping_is_randomized(self):
+        w1 = pk.wrap_session_key(self.session_key, self.bob.publickey())
+        w2 = pk.wrap_session_key(self.session_key, self.bob.publickey())
+        self.assertNotEqual(w1, w2)
+        self.assertEqual(pk.unwrap_session_key(w1, self.bob),
+                         pk.unwrap_session_key(w2, self.bob))
+
+    def test_wrap_with_full_keypair_uses_public_part(self):
+        wrapped = pk.wrap_session_key(self.session_key, self.bob)
+        self.assertEqual(pk.unwrap_session_key(wrapped, self.bob), self.session_key)
+
+    def test_works_with_imported_pem_keys(self):
+        # sender only has Bob's exported public key, Bob loads his encrypted private key
+        bob_pub = pk.import_public(pk.export_public(self.bob))
+        bob_priv = pk.import_private(pk.export_private(self.bob, "bob pass"), "bob pass")
+        wrapped = pk.wrap_session_key(self.session_key, bob_pub)
+        self.assertEqual(pk.unwrap_session_key(wrapped, bob_priv), self.session_key)
+
+    def test_unwrap_with_wrong_private_key_fails(self):
+        wrapped = pk.wrap_session_key(self.session_key, self.bob.publickey())
+        with self.assertRaises(KeyWrapError):
+            pk.unwrap_session_key(wrapped, self.eve)
+
+    def test_tampered_wrapped_key_fails(self):
+        wrapped = bytearray(pk.wrap_session_key(self.session_key, self.bob.publickey()))
+        wrapped[100] ^= 0x01
+        with self.assertRaises(KeyWrapError):
+            pk.unwrap_session_key(bytes(wrapped), self.bob)
+
+    def test_truncated_or_bad_type_wrapped_key_fails(self):
+        wrapped = pk.wrap_session_key(self.session_key, self.bob.publickey())
+        with self.assertRaises(KeyWrapError):
+            pk.unwrap_session_key(wrapped[:-1], self.bob)
+        with self.assertRaises(KeyWrapError):
+            pk.unwrap_session_key(b"", self.bob)
+        with self.assertRaises(KeyWrapError):
+            pk.unwrap_session_key("not bytes", self.bob)
+
+    def test_unwrap_requires_private_key(self):
+        wrapped = pk.wrap_session_key(self.session_key, self.bob.publickey())
+        with self.assertRaises(CryptoError):
+            pk.unwrap_session_key(wrapped, self.bob.publickey())
+        with self.assertRaises(CryptoError):
+            pk.unwrap_session_key(wrapped, object())
+
+    def test_wrap_rejects_invalid_session_key(self):
+        for bad in (b"", b"short", get_random_bytes(17), get_random_bytes(64)):
+            with self.assertRaises(CryptoError):
+                pk.wrap_session_key(bad, self.bob.publickey())
+        with self.assertRaises(CryptoError):
+            pk.wrap_session_key("0123456789abcdef", self.bob.publickey())
+
+    def test_wrap_rejects_bad_or_weak_recipient_key(self):
+        with self.assertRaises(CryptoError):
+            pk.wrap_session_key(self.session_key, object())
+        weak = RSA.generate(1024).publickey()
+        with self.assertRaises(CryptoError):
+            pk.wrap_session_key(self.session_key, weak)
 
 
 if __name__ == "__main__":
