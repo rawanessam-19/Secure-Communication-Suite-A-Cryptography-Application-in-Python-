@@ -156,5 +156,114 @@ class KeyWrapTests(unittest.TestCase):
             pk.wrap_session_key(self.session_key, weak)
 
 
+class DigitalSignatureTests(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.alice = pk.generate_keypair()
+        cls.bob = pk.generate_keypair()
+
+    def test_sign_and_verify_valid_message(self):
+        message = "Transfer $100 to Bob"
+
+        signature = pk.sign_message(message, self.alice)
+
+        self.assertTrue(
+            pk.verify_signature(
+                message,
+                signature,
+                self.alice.publickey()
+            )
+        )
+
+    def test_modified_message_fails(self):
+        message = "Transfer $100 to Bob"
+
+        signature = pk.sign_message(message, self.alice)
+
+        modified_message = "Transfer $900 to Bob"
+
+        self.assertFalse(
+            pk.verify_signature(
+                modified_message,
+                signature,
+                self.alice.publickey()
+            )
+        )
+
+    def test_wrong_public_key_fails(self):
+        message = "Hello Bob"
+
+        signature = pk.sign_message(message, self.alice)
+
+        self.assertFalse(
+            pk.verify_signature(
+                message,
+                signature,
+                self.bob.publickey()
+            )
+        )
+
+    def test_modified_signature_fails(self):
+        message = "Hello Bob"
+
+        signature = bytearray(
+            pk.sign_message(message, self.alice)
+        )
+
+        signature[0] ^= 1
+
+        self.assertFalse(
+            pk.verify_signature(
+                message,
+                bytes(signature),
+                self.alice.publickey()
+            )
+        )
+
+    def test_public_key_cannot_sign(self):
+        with self.assertRaises(CryptoError):
+            pk.sign_message(
+                "Hello Bob",
+                self.alice.publickey()
+            )
+
+    def test_invalid_key_type_cannot_sign(self):
+        with self.assertRaises(CryptoError):
+            pk.sign_message("Hello Bob", object())
+
+    def test_invalid_message_type(self):
+        with self.assertRaises(CryptoError):
+            pk.sign_message(12345, self.alice)
+
+    def test_invalid_signature_type(self):
+        with self.assertRaises(CryptoError):
+            pk.verify_signature(
+                "Hello Bob",
+                "not bytes",
+                self.alice.publickey()
+            )
+
+    def test_bytes_message(self):
+        message = b"Secure communication"
+
+        signature = pk.sign_message(message, self.alice)
+
+        self.assertTrue(
+            pk.verify_signature(
+                message,
+                signature,
+                self.alice.publickey()
+            )
+        )
+
+    def test_signature_length(self):
+        message = "Hello Bob"
+
+        signature = pk.sign_message(message, self.alice)
+
+        # RSA-2048 signature must be 256 bytes.
+        self.assertEqual(len(signature), 256)
+
 if __name__ == "__main__":
     unittest.main()
