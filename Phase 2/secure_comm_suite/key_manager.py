@@ -1,5 +1,7 @@
 
 """
+key_manager.py - Key Management Module (CSE461, Phase 3)
+
 Rawan's Phase 3 implementation:
 1. Session-key sharing
 2. Accepting shared session keys
@@ -13,7 +15,10 @@ import base64
 import binascii
 import hmac
 import json
+import threading
+import time
 
+from crypto.block_cipher import KEY_SIZE, generate_key
 from crypto.errors import CryptoError, KeyWrapError
 from crypto.hashing import fingerprint
 from crypto.public_key import (
@@ -291,3 +296,191 @@ def accept_shared_session_key(
         )
     except Exception as exc:
         raise KeyWrapError("Unable to unwrap session key") from exc
+
+
+# ==========================================================================
+# Mohammed's Phase 3 implementation:
+# Session key generation, rotation and destruction
+# (System Design Document, Section 4.4, Tables 7 and 8)
+#
+#   * new_session_key()        -> new random 16-byte AES-128 key (K_AB)
+#   * SessionKeyManager        -> one key per chat partner, in memory only
+#       create_session_key / install_session_key / get_session_key
+#       record_message / needs_rotation        (1,000-message limit)
+#       rotate_session_key(partner, share=None)
+#       destroy_session_key / destroy_session_keys   (logout)
+#
+# Keys come only from the OS CSPRNG, are never written to disk, and are
+# overwritten with zeros when rotated or destroyed (best effort in Python).
+# ==========================================================================
+
+# --------------------------------------------------------------------------
+# Parameters (Table 7 of the SDD)
+# --------------------------------------------------------------------------
+SESSION_KEY_SIZE = KEY_SIZE        # 16 bytes -> AES-128
+MAX_MESSAGES_PER_KEY = 1000        # rotate K_AB after this many messages
+
+
+class SessionKeyError(CryptoError):
+    """Raised when no usable session key exists for a partner
+    (never created, or already destroyed)."""
+
+
+# --------------------------------------------------------------------------
+# Key generation
+# --------------------------------------------------------------------------
+def new_session_key():
+    """Return a new random 16-byte conversation key (AES-128)."""
+    return generate_key()
+
+
+def _wipe(buffer):
+    """Overwrite a bytearray with zeros in place."""
+    for i in range(len(buffer)):
+        buffer[i] = 0
+
+
+class _SessionKey:
+    """One conversation key plus the data needed to decide when to rotate."""
+
+    __slots__ = ("key", "created_at", "messages", "version")
+
+    def __init__(self, key, version):
+        if not isinstance(key, (bytes, bytearray)):
+            raise TypeError("session key must be bytes")
+        if len(key) != SESSION_KEY_SIZE:
+            raise ValueError(
+                f"session key must be {SESSION_KEY_SIZE} bytes, got {len(key)}")
+        self.key = bytearray(key)        # mutable, so it can be wiped
+        self.created_at = time.time()
+        self.messages = 0
+        self.version = version           # 1, 2, 3 ... increases on rotation
+
+    def destroy(self):
+        _wipe(self.key)
+        self.key = None
+
+
+# --------------------------------------------------------------------------
+# Session key manager
+# --------------------------------------------------------------------------
+class SessionKeyManager:
+    """Holds the in-memory session keys of the logged-in user, one per partner.
+
+    Thread safe: the encryption and decryption worker threads can call it
+    at the same time.
+    """
+
+    def __init__(self, max_messages=MAX_MESSAGES_PER_KEY):
+        self.max_messages = max_messages
+        self._keys = {}                  # partner username -> _SessionKey
+        self._lock = threading.Lock()
+
+    # ----- generation ----------------------------------------------------
+    def create_session_key(self, partner):
+        """Generate a new key for a conversation with `partner` and store it.
+        Any old key for that partner is destroyed first. Returns the key."""
+        return self._store(partner, new_session_key())
+
+    def install_session_key(self, partner, key):
+        """Store a key that was received from `partner` (after
+        accept_shared_session_key() has verified and unwrapped it)."""
+        return self._store(partner, key)
+
+    def _store(self, partner, key):
+        with self._lock:
+            old = self._keys.pop(partner, None)
+            version = old.version + 1 if old else 1
+            if old:
+                old.destroy()
+            entry = _SessionKey(key, version)
+            self._keys[partner] = entry
+            return bytes(entry.key)
+
+    # ----- use -----------------------------------------------------------
+    def has_session_key(self, partner):
+        with self._lock:
+            return partner in self._keys
+
+    def get_session_key(self, partner):
+        """Return the current key for `partner`, or raise SessionKeyError."""
+        with self._lock:
+            return bytes(self._entry(partner).key)
+
+    def get_key_info(self, partner):
+        """Return non-secret details (for the GUI / logs): version,
+        messages used and creation time. Never includes the key itself."""
+        with self._lock:
+            e = self._entry(partner)
+            return {"partner": partner, "version": e.version,
+                    "messages": e.messages, "created_at": e.created_at}
+
+    def record_message(self, partner):
+        """Count one message sent or received with this key.
+        Returns True when the key has reached its limit and must be rotated."""
+        with self._lock:
+            e = self._entry(partner)
+            e.messages += 1
+            return e.messages >= self.max_messages
+
+    def needs_rotation(self, partner):
+        with self._lock:
+            return self._entry(partner).messages >= self.max_messages
+
+    # ----- rotation ------------------------------------------------------
+    def rotate_session_key(self, partner, share=None):
+        """Replace K_AB with a fresh key (manual rotation or after
+        MAX_MESSAGES_PER_KEY messages).
+
+        Args:
+            partner: the chat partner's username.
+            share:   optional function share(partner, key) -> envelope. Use it
+                     to send the new key with share_session_key(), e.g.
+                       share=lambda p, k: share_session_key(
+                           k, partner_public_key, my_private_key, me, p)
+                     Its result is returned so the caller can send it.
+
+        Returns:
+            (new_key, packet)   packet is None when `share` is not given.
+        """
+        with self._lock:
+            self._entry(partner)         # must already have a session
+        new_key = self.create_session_key(partner)
+        packet = share(partner, new_key) if share else None
+        return new_key, packet
+
+    # ----- destruction ---------------------------------------------------
+    def destroy_session_key(self, partner):
+        """Wipe and forget the key for one partner (e.g. chat closed).
+        Returns True if a key existed."""
+        with self._lock:
+            entry = self._keys.pop(partner, None)
+            if entry:
+                entry.destroy()
+            return entry is not None
+
+    def destroy_session_keys(self):
+        """Called on logout: wipe and forget every session key.
+        Returns how many keys were destroyed."""
+        with self._lock:
+            count = len(self._keys)
+            for entry in self._keys.values():
+                entry.destroy()
+            self._keys.clear()
+            return count
+
+    # ----- helpers -------------------------------------------------------
+    def _entry(self, partner):
+        """Caller must hold the lock."""
+        try:
+            return self._keys[partner]
+        except KeyError:
+            raise SessionKeyError(f"no session key for '{partner}'") from None
+
+    def __len__(self):
+        with self._lock:
+            return len(self._keys)
+
+    def __repr__(self):
+        # Never print key material.
+        return f"<SessionKeyManager partners={sorted(self._keys)}>"
