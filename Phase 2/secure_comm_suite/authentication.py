@@ -79,3 +79,10 @@ def verify_password(password, record):
         return False
     candidate = hash_password(password, salt, iterations)
     return hmac.compare_digest(candidate, stored_hash)
+
+def dummy_verify(password):
+    """Run PBKDF2 once on a random salt so a login for an unknown user
+    takes as long as a real one. Always returns False."""
+    if isinstance(password, str) and 0 < len(password) <= MAX_PASSWORD_LENGTH:
+        hash_password(password, generate_salt())
+    return False

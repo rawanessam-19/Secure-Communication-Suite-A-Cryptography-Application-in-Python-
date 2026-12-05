@@ -17,7 +17,7 @@ class PasswordHashingTests(unittest.TestCase):
     def setUpClass(cls):
         cls.record = auth.create_password_record(PASSWORD)
 
-    # ---- known PBKDF2-HMAC-SHA256 test vectors --------------------------
+    # known PBKDF2-HMAC-SHA256 test vectors 
     def test_known_test_vectors(self):
         self.assertEqual(
             auth.hash_password("password", b"salt", 1).hex(),
@@ -31,7 +31,7 @@ class PasswordHashingTests(unittest.TestCase):
         expected = hashlib.pbkdf2_hmac("sha256", PASSWORD.encode(), salt, 600_000, 32)
         self.assertEqual(auth.hash_password(PASSWORD, salt), expected)
 
-    # ---- salt generation ------------------------------------------------
+    # salt generation 
     def test_salt_is_16_random_bytes(self):
         a, b = auth.generate_salt(), auth.generate_salt()
         self.assertEqual(len(a), 16)
@@ -41,7 +41,7 @@ class PasswordHashingTests(unittest.TestCase):
         with self.assertRaises(CryptoError):
             auth.generate_salt(8)
 
-    # ---- stored record --------------------------------------------------
+    # stored record 
     def test_record_format(self):
         r = self.record
         self.assertEqual(set(r), {"salt", "password_hash", "iterations"})
@@ -57,7 +57,7 @@ class PasswordHashingTests(unittest.TestCase):
         self.assertNotEqual(other["salt"], self.record["salt"])
         self.assertNotEqual(other["password_hash"], self.record["password_hash"])
 
-    # ---- verification ---------------------------------------------------
+    # verification 
     def test_correct_password_verifies(self):
         self.assertTrue(auth.verify_password(PASSWORD, self.record))
 
@@ -84,7 +84,7 @@ class PasswordHashingTests(unittest.TestCase):
             with self.assertRaises(CryptoError):
                 auth.verify_password(PASSWORD, bad)
 
-    # ---- input validation -----------------------------------------------
+    # input validation
     def test_hash_password_rejects_invalid_input(self):
         salt = auth.generate_salt()
         for args in [("", salt), (None, salt), (PASSWORD, b""),
@@ -94,6 +94,10 @@ class PasswordHashingTests(unittest.TestCase):
         with self.assertRaises(CryptoError):
             auth.hash_password(PASSWORD, salt, 0)
 
+    def test_dummy_verify_always_false(self):
+        self.assertFalse(auth.dummy_verify(PASSWORD))
+        self.assertFalse(auth.dummy_verify(""))
+        self.assertFalse(auth.dummy_verify(None))
 
 if __name__ == "__main__":
     unittest.main()
