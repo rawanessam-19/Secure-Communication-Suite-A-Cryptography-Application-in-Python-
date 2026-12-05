@@ -15,14 +15,22 @@ import base64
 import binascii
 import hmac
 import json
+import os
+import re
+import tempfile
 import threading
 import time
 
 from crypto.block_cipher import KEY_SIZE, generate_key
-from crypto.errors import CryptoError, KeyWrapError
+from crypto.errors import CryptoError, KeyLoadError, KeyWrapError
 from crypto.hashing import fingerprint
 from crypto.public_key import (
     SESSION_KEY_SIZES,
+    export_private,
+    export_public,
+    generate_keypair,
+    import_private,
+    import_public,
     sign_message,
     verify_signature,
     wrap_session_key,
@@ -484,3 +492,161 @@ class SessionKeyManager:
     def __repr__(self):
         # Never print key material.
         return f"<SessionKeyManager partners={sorted(self._keys)}>"
+
+
+# ==========================================================================
+# Ahmed's Phase 3 implementation:
+# Public/private key storage, loading and private-key protection
+# (System Design Document, Section 4.4 Table 8 and Section 5.2)
+#
+#   client_data/<username>/private_key.pem   PKCS#8, scrypt + AES-128-CBC,
+#                                            encrypted with the user's password
+#   client_data/<username>/public_key.pem    plain SubjectPublicKeyInfo PEM
+#
+#   * create_identity(username, password)  -> public PEM (sent on REGISTER)
+#   * load_identity(username, password)    -> private RsaKey (after AUTH_OK)
+#   * load_public_key(username)            -> public RsaKey
+#   * change_identity_password(username, old, new)
+#   * save_private_key / load_private_key  -> any key file, e.g. the server
+#                                             key in server_data/server_key.pem
+#
+# The private key is never written to disk unencrypted. Files are written
+# atomically (temp file + os.replace) and with owner-only permissions.
+# ==========================================================================
+
+DEFAULT_CLIENT_DIR = "client_data"
+PRIVATE_KEY_FILE = "private_key.pem"
+PUBLIC_KEY_FILE = "public_key.pem"
+MAX_KEY_FILE_SIZE = 64 * 1024        # a 2048-bit PEM is ~2 KB; refuse junk
+
+# same rule as the SRS: 3-20 letters, digits or underscore.
+# it also stops names like "../bob" from escaping client_data/
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
+
+
+def _check_username(username):
+    if not isinstance(username, str) or not _USERNAME_RE.match(username):
+        raise CryptoError("username must be 3-20 letters, digits or underscore")
+
+
+def _user_dir(username, base_dir):
+    _check_username(username)
+    return os.path.join(base_dir, username)
+
+
+def _atomic_write(path, data, mode=0o600):
+    """Write bytes to path so that a crash never leaves a half-written file."""
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp_")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.name != "nt":          # on Windows the user-profile ACLs apply
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def _read_key_file(path):
+    try:
+        size = os.path.getsize(path)
+        if size == 0 or size > MAX_KEY_FILE_SIZE:
+            raise KeyLoadError("key file has an invalid size")
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        raise KeyLoadError("key file not found") from None
+    except OSError as exc:
+        raise KeyLoadError("could not read key file") from exc
+
+
+# --------------------------------------------------------------------------
+# Generic key files (used for user identities and the server key)
+# --------------------------------------------------------------------------
+def save_private_key(key, path, passphrase, overwrite=False):
+    """Encrypt the private key with the passphrase and save it to path."""
+    if not overwrite and os.path.exists(path):
+        raise CryptoError("key file already exists")
+    _atomic_write(path, export_private(key, passphrase))
+
+
+def load_private_key(path, passphrase):
+    """Load and decrypt a private key. Wrong passphrase -> KeyLoadError."""
+    return import_private(_read_key_file(path), passphrase)
+
+
+def save_public_key(key, path):
+    _atomic_write(path, export_public(key), mode=0o644)
+
+
+def load_public_key_file(path):
+    return import_public(_read_key_file(path))
+
+
+# --------------------------------------------------------------------------
+# User identity (Table 9: create_identity / load_identity)
+# --------------------------------------------------------------------------
+def identity_exists(username, base_dir=DEFAULT_CLIENT_DIR):
+    folder = _user_dir(username, base_dir)
+    return os.path.isfile(os.path.join(folder, PRIVATE_KEY_FILE))
+
+
+def create_identity(username, password, base_dir=DEFAULT_CLIENT_DIR,
+                    overwrite=False):
+    """Generate the user's RSA-2048 key pair at registration.
+
+    The private key is saved encrypted with the password, the public key is
+    saved next to it, and the public PEM is returned so the client can send
+    it to the server in the REGISTER request.
+    """
+    folder = _user_dir(username, base_dir)
+    priv_path = os.path.join(folder, PRIVATE_KEY_FILE)
+    if os.path.exists(priv_path) and not overwrite:
+        raise CryptoError(f"an identity for '{username}' already exists")
+
+    key = generate_keypair()
+    # private key first: if this fails nothing usable is left behind
+    save_private_key(key, priv_path, password, overwrite=True)
+    save_public_key(key, os.path.join(folder, PUBLIC_KEY_FILE))
+    return export_public(key)
+
+
+def load_identity(username, password, base_dir=DEFAULT_CLIENT_DIR):
+    """Unlock the user's private key after a successful login.
+
+    Raises KeyLoadError if the password is wrong, a file is missing or
+    corrupted, or the stored public key does not belong to the private key
+    (for example if someone replaced public_key.pem).
+    """
+    folder = _user_dir(username, base_dir)
+    private_key = load_private_key(os.path.join(folder, PRIVATE_KEY_FILE),
+                                   password)
+    public_key = load_public_key_file(os.path.join(folder, PUBLIC_KEY_FILE))
+    if private_key.publickey() != public_key:
+        raise KeyLoadError("public_key.pem does not match the private key")
+    return private_key
+
+
+def load_public_key(username, base_dir=DEFAULT_CLIENT_DIR):
+    """Load the user's own public key (no password needed)."""
+    folder = _user_dir(username, base_dir)
+    return load_public_key_file(os.path.join(folder, PUBLIC_KEY_FILE))
+
+
+def change_identity_password(username, old_password, new_password,
+                             base_dir=DEFAULT_CLIENT_DIR):
+    """Re-encrypt the private key under a new password.
+
+    The key pair itself does not change, so contacts' pinned fingerprints
+    stay valid.
+    """
+    key = load_identity(username, old_password, base_dir)
+    folder = _user_dir(username, base_dir)
+    save_private_key(key, os.path.join(folder, PRIVATE_KEY_FILE),
+                     new_password, overwrite=True)
