@@ -9,10 +9,14 @@ Rawan's Phase 3 implementation:
 
 Uses RSA-OAEP, RSA-PSS and SHA-256.
 Includes strict envelope and input validation.
+
+Later sections: session-key life cycle, encrypted key storage and
+contact pinning (trust on first use, contacts.json).
 """
 
 import base64
 import binascii
+import datetime
 import hmac
 import json
 import os
@@ -20,6 +24,8 @@ import re
 import tempfile
 import threading
 import time
+
+from Crypto.PublicKey.RSA import RsaKey
 
 from crypto.block_cipher import KEY_SIZE, generate_key
 from crypto.errors import CryptoError, KeyLoadError, KeyWrapError
@@ -650,3 +656,238 @@ def change_identity_password(username, old_password, new_password,
     folder = _user_dir(username, base_dir)
     save_private_key(key, os.path.join(folder, PRIVATE_KEY_FILE),
                      new_password, overwrite=True)
+
+
+# ==========================================================================
+# Contact pinning - trust on first use (TOFU)
+# (System Design Document, Section 4.4 Table 9 and Section 5.3)
+#
+#   client_data/<owner>/contacts.json
+#     {"version": 1,
+#      "contacts": {"bob": {"fingerprint": "5A10:C3E2:...",
+#                           "first_seen": "2026-12-01T10:20:00Z",
+#                           "verified_in_person": false}}}
+#
+#   * check_contact(owner, contact, public_key)   automatic check whenever a
+#       contact's key arrives: pins it the first time, raises
+#       ContactKeyChangedError if it ever differs from the pinned one
+#   * pin_contact(owner, contact, public_key, replace=False)
+#       explicit pin, e.g. the user accepts a new key in the Key Manager tab
+#   * get_contact_fingerprint(owner, contact)    the trusted fingerprint to
+#       pass to accept_shared_session_key()
+#   * mark_contact_verified(owner, contact, fingerprint_compared)
+#   * list_contacts / remove_contact
+#
+# A changed key is never accepted silently: it may mean a man-in-the-middle
+# (e.g. a compromised server handing out its own key for "bob").
+# ==========================================================================
+
+CONTACTS_FILE = "contacts.json"
+CONTACTS_FILE_VERSION = 1
+MAX_CONTACTS_FILE_SIZE = 4 * 1024 * 1024
+
+PIN_NEW = "new"          # first time this contact was seen: key now pinned
+PIN_MATCH = "match"      # key matches the pinned fingerprint
+
+# one client process serves one user, so a module lock is enough to stop two
+# threads (e.g. GUI and network receiver) from losing each other's updates
+_contacts_lock = threading.Lock()
+
+
+class ContactKeyChangedError(CryptoError):
+    """A contact presented a public key that differs from the pinned one."""
+
+    def __init__(self, contact, pinned_fingerprint, presented_fingerprint):
+        self.contact = contact
+        self.pinned_fingerprint = pinned_fingerprint
+        self.presented_fingerprint = presented_fingerprint
+        super().__init__(
+            f"WARNING: the public key of '{contact}' has CHANGED.\n"
+            f"  pinned:    {pinned_fingerprint}\n"
+            f"  presented: {presented_fingerprint}\n"
+            "Someone may be intercepting your messages. Do not trust this key "
+            f"until you have compared the new fingerprint with {contact} "
+            "in person."
+        )
+
+
+def _utc_now():
+    return (datetime.datetime.now(datetime.timezone.utc)
+            .isoformat(timespec="seconds").replace("+00:00", "Z"))
+
+
+def _contact_public_key(public_key):
+    """Accept an RsaKey or a public PEM (bytes/str); return a public RsaKey.
+    Goes through import_public so short keys and private keys are refused."""
+    if isinstance(public_key, RsaKey):
+        public_key = export_public(public_key.publickey())
+    try:
+        if isinstance(public_key, str):
+            public_key = public_key.encode("ascii")
+        return import_public(public_key)
+    except (TypeError, UnicodeError) as exc:
+        raise KeyLoadError("invalid contact public key") from exc
+
+
+def _contacts_path(owner, base_dir):
+    return os.path.join(_user_dir(owner, base_dir), CONTACTS_FILE)
+
+
+def _load_contacts(path):
+    """Read contacts.json. Missing file -> no contacts yet. A damaged file is
+    an error: starting empty would silently re-pin whatever key arrives next,
+    which is exactly what pinning must prevent."""
+    if not os.path.exists(path):
+        return {}
+    try:
+        if os.path.getsize(path) > MAX_CONTACTS_FILE_SIZE:
+            raise KeyLoadError("contacts file is too large")
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise KeyLoadError("contacts file could not be read") from exc
+
+    if (not isinstance(data, dict)
+            or data.get("version") != CONTACTS_FILE_VERSION
+            or not isinstance(data.get("contacts"), dict)):
+        raise KeyLoadError("contacts file has an invalid format")
+
+    contacts = data["contacts"]
+    for name, record in contacts.items():
+        try:
+            _check_username(name)
+            if (not isinstance(record, dict)
+                    or not isinstance(record.get("first_seen"), str)
+                    or type(record.get("verified_in_person")) is not bool):
+                raise CryptoError("bad record")
+            _normalise_fingerprint(record.get("fingerprint"))
+        except CryptoError as exc:
+            raise KeyLoadError("contacts file has an invalid record") from exc
+    return contacts
+
+
+def _save_contacts(path, contacts):
+    data = {"version": CONTACTS_FILE_VERSION, "contacts": contacts}
+    payload = json.dumps(data, indent=2, sort_keys=True).encode("utf-8")
+    _atomic_write(path, payload, mode=0o600)
+
+
+def _same_fingerprint(a, b):
+    return hmac.compare_digest(_normalise_fingerprint(a),
+                               _normalise_fingerprint(b))
+
+
+def _new_contact_record(fp, verified_in_person=False):
+    return {"fingerprint": fp, "first_seen": _utc_now(),
+            "verified_in_person": bool(verified_in_person)}
+
+
+def check_contact(owner, contact, public_key, base_dir=DEFAULT_CLIENT_DIR):
+    """Trust-on-first-use check of a contact's public key.
+
+    First time: the fingerprint is pinned and status is PIN_NEW.
+    Same key as pinned: status is PIN_MATCH.
+    Different key: raises ContactKeyChangedError; the pin is NOT changed.
+
+    Returns a dict: status, contact, fingerprint, first_seen,
+    verified_in_person.
+    """
+    _check_username(contact)
+    fp = fingerprint(_contact_public_key(public_key))
+    path = _contacts_path(owner, base_dir)
+
+    with _contacts_lock:
+        contacts = _load_contacts(path)
+        record = contacts.get(contact)
+        if record is None:
+            record = _new_contact_record(fp)
+            contacts[contact] = record
+            _save_contacts(path, contacts)
+            status = PIN_NEW
+        elif _same_fingerprint(record["fingerprint"], fp):
+            status = PIN_MATCH
+        else:
+            raise ContactKeyChangedError(contact, record["fingerprint"], fp)
+    return dict(record, status=status, contact=contact)
+
+
+def pin_contact(owner, contact, public_key, base_dir=DEFAULT_CLIENT_DIR,
+                replace=False, verified_in_person=False):
+    """Explicitly pin a contact's public key and return its fingerprint.
+
+    If a different key is already pinned this raises ContactKeyChangedError,
+    unless replace=True (the user has confirmed the new key, ideally by
+    comparing fingerprints in person). Replacing a key resets
+    verified_in_person to the value given here.
+    """
+    _check_username(contact)
+    fp = fingerprint(_contact_public_key(public_key))
+    path = _contacts_path(owner, base_dir)
+
+    with _contacts_lock:
+        contacts = _load_contacts(path)
+        record = contacts.get(contact)
+        if record is not None and _same_fingerprint(record["fingerprint"], fp):
+            if verified_in_person and not record["verified_in_person"]:
+                record["verified_in_person"] = True
+                _save_contacts(path, contacts)
+            return record["fingerprint"]
+        if record is not None and not replace:
+            raise ContactKeyChangedError(contact, record["fingerprint"], fp)
+        contacts[contact] = _new_contact_record(fp, verified_in_person)
+        _save_contacts(path, contacts)
+    return fp
+
+
+def get_contact_fingerprint(owner, contact, base_dir=DEFAULT_CLIENT_DIR):
+    """Return the pinned fingerprint of `contact`, or None if not pinned."""
+    _check_username(contact)
+    with _contacts_lock:
+        record = _load_contacts(_contacts_path(owner, base_dir)).get(contact)
+    return record["fingerprint"] if record else None
+
+
+def mark_contact_verified(owner, contact, fingerprint_compared,
+                          base_dir=DEFAULT_CLIENT_DIR):
+    """Record that the user compared fingerprints with `contact` in person.
+
+    Returns True if `fingerprint_compared` matches the pinned fingerprint
+    (the contact is then marked verified). Returns False on a mismatch and
+    changes nothing. Raises CryptoError if the contact is not pinned or the
+    fingerprint is malformed.
+    """
+    _check_username(contact)
+    _normalise_fingerprint(fingerprint_compared)
+    path = _contacts_path(owner, base_dir)
+
+    with _contacts_lock:
+        contacts = _load_contacts(path)
+        record = contacts.get(contact)
+        if record is None:
+            raise CryptoError(f"no pinned key for '{contact}'")
+        if not _same_fingerprint(record["fingerprint"], fingerprint_compared):
+            return False
+        if not record["verified_in_person"]:
+            record["verified_in_person"] = True
+            _save_contacts(path, contacts)
+    return True
+
+
+def list_contacts(owner, base_dir=DEFAULT_CLIENT_DIR):
+    """Return {contact: record} for the Key Manager tab (copies; public data
+    only)."""
+    with _contacts_lock:
+        contacts = _load_contacts(_contacts_path(owner, base_dir))
+    return {name: dict(record) for name, record in contacts.items()}
+
+
+def remove_contact(owner, contact, base_dir=DEFAULT_CLIENT_DIR):
+    """Forget a pinned contact. Returns True if it was pinned."""
+    _check_username(contact)
+    path = _contacts_path(owner, base_dir)
+    with _contacts_lock:
+        contacts = _load_contacts(path)
+        if contacts.pop(contact, None) is None:
+            return False
+        _save_contacts(path, contacts)
+    return True
