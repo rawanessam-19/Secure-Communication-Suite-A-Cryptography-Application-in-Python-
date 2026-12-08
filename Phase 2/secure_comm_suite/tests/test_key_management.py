@@ -9,6 +9,7 @@ from crypto.errors import KeyWrapError
 from crypto.public_key import generate_keypair
 from crypto.hashing import fingerprint
 
+import key_manager as km
 from key_manager import (
     share_session_key,
     accept_shared_session_key,
@@ -229,6 +230,126 @@ class TestRawanPhase3(unittest.TestCase):
 
         with self.assertRaises(KeyWrapError):
             self.accept_envelope(envelope)
+
+
+class ReplayProtectionTests(unittest.TestCase):
+    """Key-share envelopes carry a signed timestamp and nonce; old or
+    repeated envelopes are refused."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.alice = generate_keypair()
+        cls.bob = generate_keypair()
+
+    def setUp(self):
+        self.now = 1_800_000_000.0
+        self.guard = km.ReplayGuard()
+
+    def clock(self):
+        return self.now
+
+    def share(self, key=None):
+        return share_session_key(key or get_random_bytes(16),
+                                 self.bob.publickey(), self.alice,
+                                 "alice", "bob", clock=self.clock)
+
+    def accept(self, envelope, guard=None):
+        return accept_shared_session_key(
+            envelope, self.bob, self.alice.publickey(),
+            fingerprint(self.alice.publickey()), "bob",
+            replay_guard=guard or self.guard, clock=self.clock)
+
+    def assertRefused(self, envelope, text):
+        with self.assertRaises(KeyWrapError) as ctx:
+            self.accept(envelope)
+        self.assertIn(text, str(ctx.exception))
+
+    def test_envelope_has_timestamp_and_nonce(self):
+        envelope = self.share()
+        self.assertEqual(envelope["version"], km.ENVELOPE_VERSION)
+        self.assertEqual(envelope["timestamp"], int(self.now))
+        self.assertEqual(len(base64.b64decode(envelope["nonce"])),
+                         km.ENVELOPE_NONCE_SIZE)
+        self.assertNotEqual(envelope["nonce"], self.share()["nonce"])
+
+    def test_same_envelope_accepted_only_once(self):
+        key = get_random_bytes(16)
+        envelope = self.share(key)
+        self.assertEqual(self.accept(envelope), key)
+        self.assertRefused(copy.deepcopy(envelope), "Replayed")
+        self.assertEqual(len(self.guard), 1)
+
+    def test_old_key_replayed_after_rotation_refused(self):
+        old = self.share()
+        self.accept(old)
+        self.now += 30
+        self.accept(self.share())            # rotation: new key v2
+        self.assertRefused(old, "Replayed")  # attacker resends v1
+
+    def test_expired_envelope_refused(self):
+        envelope = self.share()
+        self.now += km.MAX_ENVELOPE_AGE
+        self.accept(copy.deepcopy(envelope),
+                    guard=km.ReplayGuard())   # exactly at the limit: ok
+        self.now += 1
+        self.assertRefused(envelope, "expired")
+
+    def test_future_envelope_refused(self):
+        envelope = self.share()
+        self.now -= km.MAX_CLOCK_SKEW + 1
+        self.assertRefused(envelope, "future")
+
+    def test_small_clock_difference_allowed(self):
+        envelope = self.share()
+        self.now -= km.MAX_CLOCK_SKEW
+        self.accept(envelope)
+
+    def test_changed_timestamp_or_nonce_breaks_signature(self):
+        envelope = self.share()
+        envelope["timestamp"] += 1
+        self.assertRefused(envelope, "signature")
+        envelope = self.share()
+        envelope["nonce"] = base64.b64encode(
+            get_random_bytes(km.ENVELOPE_NONCE_SIZE)).decode("ascii")
+        self.assertRefused(envelope, "signature")
+
+    def test_malformed_timestamp_or_nonce_refused(self):
+        for field, value in (("timestamp", "now"), ("timestamp", True),
+                             ("timestamp", 1.5), ("timestamp", None),
+                             ("nonce", "not base64!"), ("nonce", ""),
+                             ("nonce", base64.b64encode(b"short").decode())):
+            envelope = self.share()
+            envelope[field] = value
+            with self.assertRaises(KeyWrapError, msg=f"{field}={value!r}"):
+                self.accept(envelope)
+
+    def test_version_1_envelopes_refused(self):
+        envelope = self.share()
+        envelope["version"] = 1
+        self.assertRefused(envelope, "version")
+
+    def test_rejected_envelopes_are_not_remembered(self):
+        envelope = self.share()
+        envelope["signature"] = base64.b64encode(b"x" * 256).decode()
+        with self.assertRaises(KeyWrapError):
+            self.accept(envelope)
+        self.assertEqual(len(self.guard), 0)
+
+    def test_guard_forgets_entries_older_than_window(self):
+        self.accept(self.share())
+        self.now += km.MAX_ENVELOPE_AGE + km.MAX_CLOCK_SKEW + 1
+        self.accept(self.share())
+        self.assertEqual(len(self.guard), 1)
+
+    def test_replay_protection_on_by_default(self):
+        envelope = share_session_key(get_random_bytes(16),
+                                     self.bob.publickey(), self.alice,
+                                     "alice", "bob")
+        args = (self.bob, self.alice.publickey(),
+                fingerprint(self.alice.publickey()), "bob")
+        accept_shared_session_key(envelope, *args)
+        with self.assertRaises(KeyWrapError):
+            accept_shared_session_key(envelope, *args)
 
 
 if __name__ == "__main__":

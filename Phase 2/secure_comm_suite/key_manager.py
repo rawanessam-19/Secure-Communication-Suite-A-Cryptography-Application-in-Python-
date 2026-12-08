@@ -8,7 +8,9 @@ Rawan's Phase 3 implementation:
 3. Trusted-contact fingerprint verification
 
 Uses RSA-OAEP, RSA-PSS and SHA-256.
-Includes strict envelope and input validation.
+Includes strict envelope and input validation, and replay protection:
+every envelope carries a signed timestamp and random nonce, and a
+ReplayGuard refuses an envelope it has already accepted.
 
 Later sections: session-key life cycle, encrypted key storage, the server
 key pair and contact pinning (trust on first use, contacts.json).
@@ -45,10 +47,53 @@ from crypto.public_key import (
     unwrap_session_key,
 )
 
-ENVELOPE_VERSION = 1
+ENVELOPE_VERSION = 2              # 2: adds timestamp and nonce
 WRAP_ALGORITHM = "RSA-OAEP-SHA256"
 SIGNATURE_ALGORITHM = "RSA-PSS-SHA256"
 FINGERPRINT_LENGTH = 64
+
+# Replay protection
+ENVELOPE_NONCE_SIZE = 16          # random bytes per envelope
+MAX_ENVELOPE_AGE = 5 * 60         # older envelopes are refused (seconds)
+MAX_CLOCK_SKEW = 60               # allowed difference between clocks (seconds)
+
+
+class ReplayGuard:
+    """Remembers the envelopes that were accepted recently, so the same
+    envelope (for example an old key share recorded by an attacker) cannot
+    be accepted a second time.
+
+    Only envelopes younger than MAX_ENVELOPE_AGE can pass the timestamp
+    check, so a nonce only has to be remembered for that long; older entries
+    are dropped automatically and memory stays small. Thread-safe.
+    """
+
+    def __init__(self, max_age=MAX_ENVELOPE_AGE, clock_skew=MAX_CLOCK_SKEW):
+        self.max_age = max_age
+        self.clock_skew = clock_skew
+        self._seen = {}               # (sender fingerprint, nonce) -> timestamp
+        self._lock = threading.Lock()
+
+    def check_and_remember(self, sender_fingerprint, nonce, timestamp, now):
+        """Raise KeyWrapError if this envelope was already accepted,
+        otherwise remember it."""
+        key = (_normalise_fingerprint(sender_fingerprint), bytes(nonce))
+        with self._lock:
+            limit = now - self.max_age - self.clock_skew
+            for old in [k for k, ts in self._seen.items() if ts < limit]:
+                del self._seen[old]
+            if key in self._seen:
+                raise KeyWrapError("Replayed key share")
+            self._seen[key] = timestamp
+
+    def __len__(self):
+        with self._lock:
+            return len(self._seen)
+
+
+# used when no guard is passed, so replay protection is on by default
+# (one client process serves one user)
+_default_replay_guard = ReplayGuard()
 
 
 def _normalise_fingerprint(value):
@@ -100,6 +145,8 @@ def _canonical_signed_data(envelope):
         "sender_fingerprint": envelope["sender_fingerprint"],
         "recipient_fingerprint": envelope["recipient_fingerprint"],
         "wrapped_session_key": envelope["wrapped_session_key"],
+        "timestamp": envelope["timestamp"],
+        "nonce": envelope["nonce"],
     }
 
     return json.dumps(
@@ -132,12 +179,14 @@ def share_session_key(
     sender_private_key,
     sender_id,
     recipient_id,
+    clock=time.time,
 ):
     """
     Share an AES session key securely.
 
     1. Encrypt the session key using RSA-OAEP.
-    2. Include sender and recipient fingerprints.
+    2. Include sender and recipient fingerprints, the current time and a
+       random nonce (replay protection).
     3. Sign the envelope using RSA-PSS.
     """
 
@@ -168,6 +217,10 @@ def share_session_key(
                 recipient_public_key,
             )
         ).decode("ascii"),
+        "timestamp": int(clock()),
+        "nonce": base64.b64encode(
+            os.urandom(ENVELOPE_NONCE_SIZE)
+        ).decode("ascii"),
     }
 
     signature = sign_message(
@@ -188,17 +241,25 @@ def accept_shared_session_key(
     sender_public_key,
     trusted_sender_fingerprint,
     expected_recipient_id=None,
+    replay_guard=None,
+    clock=time.time,
 ):
     """
     Accept a shared session key only after validating:
     - Envelope structure and supported algorithms
+    - Freshness: timestamp no older than MAX_ENVELOPE_AGE and not more than
+      MAX_CLOCK_SKEW in the future
     - Trusted sender fingerprint
     - Sender and recipient fingerprints
     - Recipient identity
     - Digital signature
+    - Not seen before (replay_guard; the module's default guard is used
+      when none is given)
 
     The session key is unwrapped only after successful verification.
     """
+    if replay_guard is None:
+        replay_guard = _default_replay_guard
 
     if not isinstance(envelope, dict):
         raise KeyWrapError("Invalid envelope")
@@ -212,6 +273,8 @@ def accept_shared_session_key(
         "sender_fingerprint",
         "recipient_fingerprint",
         "wrapped_session_key",
+        "timestamp",
+        "nonce",
         "signature",
     }
 
@@ -230,6 +293,20 @@ def accept_shared_session_key(
 
     if envelope["signature_algorithm"] != SIGNATURE_ALGORITHM:
         raise KeyWrapError("Unsupported signature algorithm")
+
+    # Freshness: a recorded old envelope is refused.
+    timestamp = envelope["timestamp"]
+    if type(timestamp) is not int:
+        raise KeyWrapError("Invalid envelope timestamp")
+    now = clock()
+    if now - timestamp > MAX_ENVELOPE_AGE:
+        raise KeyWrapError("Key share has expired")
+    if timestamp - now > MAX_CLOCK_SKEW:
+        raise KeyWrapError("Key share timestamp is in the future")
+
+    nonce = _decode_base64(envelope["nonce"], "nonce")
+    if len(nonce) != ENVELOPE_NONCE_SIZE:
+        raise KeyWrapError("Invalid envelope nonce")
 
     try:
         _validate_identifier(envelope["sender_id"], "sender ID")
@@ -303,6 +380,12 @@ def accept_shared_session_key(
 
     if not signature_valid:
         raise KeyWrapError("Invalid envelope signature")
+
+    # Only authenticated envelopes reach the replay cache, so an attacker
+    # cannot fill it with junk.
+    replay_guard.check_and_remember(
+        envelope["sender_fingerprint"], nonce, timestamp, now,
+    )
 
     # Unwrap only after all authentication checks pass.
     try:
