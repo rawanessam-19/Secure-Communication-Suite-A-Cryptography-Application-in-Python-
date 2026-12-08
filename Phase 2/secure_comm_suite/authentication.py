@@ -5,6 +5,7 @@ authentication.py - Authentication Module (CSE461, Phase 3)
 2. Credential validation (username and password rules)
 3. User registration (users.json account store)
 4. Login verification with account lockout
+5. Session tokens (issue, validate, expire, logout)
 """
 
 import base64
@@ -108,8 +109,10 @@ def dummy_verify(password):
 #
 #   validate_credentials(username, password)   client-side input rules
 #   AuthService.register(username, password, public_pem)
-#   AuthService.verify_login(username, password)
+#   AuthService.verify_login(username, password, connection_id) -> token
 #   AuthService.is_locked(username)
+#   AuthService.validate_token(token, connection_id) -> username
+#   AuthService.logout(token) / AuthService.end_connection(connection_id)
 #
 # Accounts are stored in server_data/users.json. Each record holds the salt,
 # PBKDF2 hash, iteration count and the user's public key - never the
@@ -122,6 +125,11 @@ _USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
 
 MAX_FAILED_ATTEMPTS = 5          # consecutive failures before lockout
 LOCKOUT_SECONDS = 5 * 60         # lockout length
+
+SESSION_TOKEN_BYTES = 32         # secrets.token_urlsafe(32) -> 43 characters
+SESSION_IDLE_SECONDS = 30 * 60   # token expires after 30 minutes unused
+MAX_TOKEN_LENGTH = 128           # refuse junk before hashing it
+SESSION_ERROR = "Invalid or expired session"
 
 DEFAULT_USERS_FILE = os.path.join("server_data", "users.json")
 USERS_FILE_VERSION = 1
@@ -158,6 +166,14 @@ class AccountLockedError(LoginError):
             f"Account locked after {MAX_FAILED_ATTEMPTS} failed attempts. "
             f"Try again in {minutes} minute{'s' if minutes != 1 else ''}."
         )
+
+
+class SessionError(AuthError):
+    """The session token is missing, unknown, expired, logged out or used
+    from another connection. The message is always generic."""
+
+    def __init__(self):
+        super().__init__(SESSION_ERROR)
 
 
 # --------------------------------------------------------------------------
@@ -244,19 +260,26 @@ class AuthService:
 
     Thread-safe: the server runs one handler thread per client. PBKDF2 runs
     outside the lock so one slow login does not block the others.
-    Failed-attempt counters live in memory only.
+    Failed-attempt counters and session tokens live in memory only, so a
+    server restart logs everybody out.
     """
 
     def __init__(self, users_file=DEFAULT_USERS_FILE,
                  max_failed_attempts=MAX_FAILED_ATTEMPTS,
-                 lockout_seconds=LOCKOUT_SECONDS, clock=time.monotonic):
+                 lockout_seconds=LOCKOUT_SECONDS,
+                 session_idle_seconds=SESSION_IDLE_SECONDS,
+                 clock=time.monotonic):
         self._path = users_file
         self._max_failed = max_failed_attempts
         self._lockout = lockout_seconds
+        self._idle = session_idle_seconds
         self._clock = clock
         self._lock = threading.Lock()
         self._users = _load_users(users_file)
         self._failures = {}       # username -> [count, locked_until]
+        # SHA-256(token) -> _Session. Only the hash is kept, so a memory
+        # dump or a debug print of this dict does not reveal usable tokens.
+        self._sessions = {}
 
     # ---- queries ---------------------------------------------------------
     def user_exists(self, username):
@@ -336,10 +359,12 @@ class AuthService:
                 entry[1] = self._clock() + self._lockout
 
     # ---- login -----------------------------------------------------------
-    def verify_login(self, username, password):
-        """Check the password and apply the lockout rule.
+    def verify_login(self, username, password, connection_id=None):
+        """Check the password, apply the lockout rule and start a session.
 
-        Returns True on success. Raises AccountLockedError while the account
+        Returns a new session token (str) on success. The token is bound to
+        `connection_id` (e.g. the client handler's id) when one is given.
+        Raises AccountLockedError while the account
         is locked, and LoginError with the generic message otherwise.
         Unknown usernames are counted and locked the same way as real ones,
         and still run PBKDF2, so neither the reply nor its timing shows
@@ -369,4 +394,102 @@ class AuthService:
 
         with self._lock:
             self._failures.pop(username, None)
-        return True
+            return self._new_session(username, connection_id)
+
+    # ---- session tokens --------------------------------------------------
+    def _new_session(self, username, connection_id):
+        """Create and store a token. Call with the lock held."""
+        self._purge_expired()            # keeps the table from growing forever
+        token = secrets.token_urlsafe(SESSION_TOKEN_BYTES)
+        self._sessions[_token_id(token)] = _Session(
+            username, connection_id, self._clock())
+        return token
+
+    def _purge_expired(self):
+        """Drop idle sessions. Call with the lock held. Returns the count."""
+        now = self._clock()
+        expired = [tid for tid, s in self._sessions.items()
+                   if now - s.last_used >= self._idle]
+        for tid in expired:
+            del self._sessions[tid]
+        return len(expired)
+
+    def validate_token(self, token, connection_id=None):
+        """Check the token sent with a request and return its username.
+
+        Every use resets the 30-minute inactivity timer. Raises SessionError
+        when the token is unknown, expired or logged out, or when it was
+        issued to another connection. A token used from the wrong connection
+        is revoked, because that means it was stolen or leaked.
+        """
+        tid = _token_id(token)
+        with self._lock:
+            session = self._sessions.get(tid) if tid else None
+            if session is None:
+                raise SessionError()
+            now = self._clock()
+            if now - session.last_used >= self._idle:
+                del self._sessions[tid]
+                raise SessionError()
+            if (session.connection_id is not None
+                    and session.connection_id != connection_id):
+                del self._sessions[tid]
+                raise SessionError()
+            session.last_used = now
+            return session.username
+
+    def logout(self, token):
+        """End the session for this token. Returns True if it was active."""
+        tid = _token_id(token)
+        with self._lock:
+            return tid is not None and self._sessions.pop(tid, None) is not None
+
+    def end_connection(self, connection_id):
+        """Called when a client disconnects: end every session bound to that
+        connection. Returns how many sessions were ended."""
+        if connection_id is None:
+            return 0
+        with self._lock:
+            ended = [tid for tid, s in self._sessions.items()
+                     if s.connection_id == connection_id]
+            for tid in ended:
+                del self._sessions[tid]
+            return len(ended)
+
+    def purge_expired_sessions(self):
+        """Remove idle sessions (the server can call this periodically).
+        Returns how many were removed."""
+        with self._lock:
+            return self._purge_expired()
+
+    def active_sessions(self, username=None):
+        """Number of live sessions, for one user or in total."""
+        with self._lock:
+            self._purge_expired()
+            return sum(1 for s in self._sessions.values()
+                       if username is None or s.username == username)
+
+
+class _Session:
+    """Server-side state of one logged-in session (never holds the token)."""
+
+    __slots__ = ("username", "connection_id", "last_used")
+
+    def __init__(self, username, connection_id, last_used):
+        self.username = username
+        self.connection_id = connection_id
+        self.last_used = last_used
+
+    def __repr__(self):
+        return f"<Session user={self.username!r}>"
+
+
+def _token_id(token):
+    """Lookup key for a token: its SHA-256 digest, or None if the input is
+    not a plausible token."""
+    if not isinstance(token, str) or not token or len(token) > MAX_TOKEN_LENGTH:
+        return None
+    try:
+        return hashlib.sha256(token.encode("ascii")).digest()
+    except UnicodeError:
+        return None

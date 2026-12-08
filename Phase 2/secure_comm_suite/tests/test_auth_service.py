@@ -216,5 +216,106 @@ class LoginTests(AuthServiceTestCase):
             self.service.verify_login("alice", PASSWORD)
 
 
+class SessionTokenTests(AuthServiceTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.bob_pem = export_public(generate_keypair())
+
+    def setUp(self):
+        super().setUp()
+        self.service.register("alice", PASSWORD, self.alice_pem)
+
+    def login(self, connection_id=None):
+        return self.service.verify_login("alice", PASSWORD, connection_id)
+
+    def assertRejected(self, token, connection_id=None):
+        with self.assertRaises(auth.SessionError) as ctx:
+            self.service.validate_token(token, connection_id)
+        self.assertEqual(str(ctx.exception), auth.SESSION_ERROR)
+
+    def test_login_returns_random_url_safe_token(self):
+        token = self.login()
+        self.assertIsInstance(token, str)
+        self.assertGreaterEqual(len(token), 43)          # 32 random bytes
+        self.assertRegex(token, r"^[A-Za-z0-9_-]+$")
+        self.assertNotEqual(token, self.login())         # fresh every login
+
+    def test_valid_token_returns_username(self):
+        token = self.login("conn-1")
+        self.assertEqual(self.service.validate_token(token, "conn-1"), "alice")
+        self.assertEqual(self.service.active_sessions("alice"), 1)
+
+    def test_failed_login_issues_no_token(self):
+        with self.assertRaises(auth.LoginError):
+            self.service.verify_login("alice", "wrong#Pass1")
+        self.assertEqual(self.service.active_sessions(), 0)
+
+    def test_requests_without_valid_token_refused(self):
+        self.login()
+        for bad in (None, "", 123, b"abc", "not-a-token", "x" * 1000, "é"):
+            self.assertRejected(bad)
+
+    def test_token_bound_to_its_connection_and_revoked_on_misuse(self):
+        token = self.login("conn-1")
+        self.assertRejected(token, "conn-2")             # stolen token
+        self.assertRejected(token, "conn-1")             # now revoked
+
+    def test_bound_token_needs_connection_id(self):
+        token = self.login("conn-1")
+        self.assertRejected(token, None)
+
+    def test_logout_ends_session(self):
+        token = self.login()
+        self.assertTrue(self.service.logout(token))
+        self.assertRejected(token)
+        self.assertFalse(self.service.logout(token))     # second logout no-op
+        self.assertFalse(self.service.logout(None))
+
+    def test_disconnect_ends_sessions_of_that_connection_only(self):
+        t1 = self.login("conn-1")
+        t2 = self.login("conn-2")
+        self.assertEqual(self.service.end_connection("conn-1"), 1)
+        self.assertRejected(t1, "conn-1")
+        self.assertEqual(self.service.validate_token(t2, "conn-2"), "alice")
+        self.assertEqual(self.service.end_connection(None), 0)
+
+    def test_expires_after_30_minutes_of_inactivity(self):
+        token = self.login()
+        self.clock.now += auth.SESSION_IDLE_SECONDS - 1
+        self.assertEqual(self.service.validate_token(token), "alice")
+        # using the token reset the timer
+        self.clock.now += auth.SESSION_IDLE_SECONDS - 1
+        self.assertEqual(self.service.validate_token(token), "alice")
+        self.clock.now += auth.SESSION_IDLE_SECONDS
+        self.assertRejected(token)
+
+    def test_purge_removes_idle_sessions(self):
+        self.login()
+        self.login()
+        self.clock.now += auth.SESSION_IDLE_SECONDS
+        self.assertEqual(self.service.purge_expired_sessions(), 2)
+        self.assertEqual(self.service.active_sessions(), 0)
+
+    def test_sessions_are_per_user(self):
+        self.service.register("bob", "Bob#Pass2026", self.bob_pem)
+        alice = self.login()
+        bob = self.service.verify_login("bob", "Bob#Pass2026")
+        self.assertEqual(self.service.validate_token(alice), "alice")
+        self.assertEqual(self.service.validate_token(bob), "bob")
+        self.service.logout(alice)
+        self.assertEqual(self.service.validate_token(bob), "bob")
+
+    def test_tokens_not_kept_in_plaintext(self):
+        token = self.login()
+        self.assertNotIn(token, repr(self.service._sessions))
+        self.assertNotIn(token.encode(), b"".join(self.service._sessions))
+
+    def test_server_restart_ends_sessions(self):
+        token = self.login()
+        self.service = self.new_service()
+        self.assertRejected(token)
+
+
 if __name__ == "__main__":
     unittest.main()
