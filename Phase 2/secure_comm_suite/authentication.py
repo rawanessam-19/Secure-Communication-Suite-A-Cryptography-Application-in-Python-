@@ -6,6 +6,7 @@ authentication.py - Authentication Module (CSE461, Phase 3)
 3. User registration (users.json account store)
 4. Login verification with account lockout
 5. Session tokens (issue, validate, expire, logout)
+6. Security audit log (server_data/audit.log, see audit.py)
 """
 
 import base64
@@ -21,6 +22,7 @@ import threading
 import time
 
 import config
+from audit import AUDIT_FILE, AuditLog
 from crypto.errors import CryptoError, KeyLoadError
 from crypto.hashing import fingerprint
 from crypto.public_key import export_public, import_public
@@ -262,13 +264,18 @@ class AuthService:
     outside the lock so one slow login does not block the others.
     Failed-attempt counters and session tokens live in memory only, so a
     server restart logs everybody out.
+
+    Security events (registrations, logins, failures, lockouts, logouts,
+    rejected tokens) are written to the audit log, by default audit.log
+    next to users.json (server_data/audit.log). Passwords and tokens are
+    never logged.
     """
 
     def __init__(self, users_file=DEFAULT_USERS_FILE,
                  max_failed_attempts=MAX_FAILED_ATTEMPTS,
                  lockout_seconds=LOCKOUT_SECONDS,
                  session_idle_seconds=SESSION_IDLE_SECONDS,
-                 clock=time.monotonic):
+                 clock=time.monotonic, audit_log=None):
         self._path = users_file
         self._max_failed = max_failed_attempts
         self._lockout = lockout_seconds
@@ -280,6 +287,10 @@ class AuthService:
         # SHA-256(token) -> _Session. Only the hash is kept, so a memory
         # dump or a debug print of this dict does not reveal usable tokens.
         self._sessions = {}
+        if audit_log is None:
+            audit_log = AuditLog(os.path.join(
+                os.path.dirname(users_file), AUDIT_FILE))
+        self.audit = audit_log
 
     # ---- queries ---------------------------------------------------------
     def user_exists(self, username):
@@ -303,13 +314,20 @@ class AuthService:
         Returns the SHA-256 fingerprint of the registered public key.
         Raises CredentialError (bad input) or RegistrationError.
         """
-        validate_credentials(username, password)
+        try:
+            validate_credentials(username, password)
+        except CredentialError:
+            self.audit.record("REGISTER_FAIL", user=username,
+                              reason="invalid_credentials")
+            raise
 
         try:
             if isinstance(public_pem, str):
                 public_pem = public_pem.encode("ascii")
             public_key = import_public(public_pem)
         except (KeyLoadError, TypeError, UnicodeError) as exc:
+            self.audit.record("REGISTER_FAIL", user=username,
+                              reason="invalid_public_key")
             raise RegistrationError("Invalid public key") from exc
 
         # slow part, done before taking the lock
@@ -325,14 +343,20 @@ class AuthService:
         with self._lock:
             # "Alice" and "alice" would look the same to other users
             lowered = username.lower()
-            if any(name.lower() == lowered for name in self._users):
-                raise RegistrationError("Username is already taken")
-            self._users[username] = record
-            try:
-                _save_users(self._path, self._users)
-            except BaseException:
-                del self._users[username]
-                raise
+            taken = any(name.lower() == lowered for name in self._users)
+            if not taken:
+                self._users[username] = record
+                try:
+                    _save_users(self._path, self._users)
+                except BaseException:
+                    del self._users[username]
+                    raise
+        if taken:
+            self.audit.record("REGISTER_FAIL", user=username,
+                              reason="username_taken")
+            raise RegistrationError("Username is already taken")
+        self.audit.record("REGISTER_OK", user=username,
+                          fingerprint=record["fingerprint"].replace(":", ""))
         return record["fingerprint"]
 
     # ---- lockout ---------------------------------------------------------
@@ -352,11 +376,14 @@ class AuthService:
             return self._seconds_locked(username) > 0
 
     def _record_failure(self, username):
+        """Count a failure. Returns True if this failure locked the account."""
         with self._lock:
             entry = self._failures.setdefault(username, [0, None])
             entry[0] += 1
             if entry[0] >= self._max_failed:
                 entry[1] = self._clock() + self._lockout
+                return True
+            return False
 
     # ---- login -----------------------------------------------------------
     def verify_login(self, username, password, connection_id=None):
@@ -368,51 +395,72 @@ class AuthService:
         is locked, and LoginError with the generic message otherwise.
         Unknown usernames are counted and locked the same way as real ones,
         and still run PBKDF2, so neither the reply nor its timing shows
-        whether an account exists.
+        whether an account exists. (The audit log, which only the server
+        operator can read, does record the real reason.)
         """
         if not isinstance(username, str) or not _USERNAME_RE.match(username):
             dummy_verify(password)
+            self.audit.record("LOGIN_FAIL", user=username, conn=connection_id,
+                              reason="invalid_username")
             raise LoginError(GENERIC_LOGIN_ERROR)
 
         with self._lock:
             left = self._seconds_locked(username)
-            if left > 0:
-                raise AccountLockedError(left)
             record = self._users.get(username)
+        if left > 0:
+            self.audit.record("LOGIN_REFUSED", user=username,
+                              conn=connection_id, reason="account_locked")
+            raise AccountLockedError(left)
 
         if record is None:
             ok = dummy_verify(password)
+            reason = "unknown_user"
         else:
             try:
                 ok = verify_password(password, record)
+                reason = "wrong_password"
             except CryptoError:
                 ok = False            # damaged record: refuse, never crash
+                reason = "damaged_record"
 
         if not ok:
-            self._record_failure(username)
+            locked = self._record_failure(username)
+            self.audit.record("LOGIN_FAIL", user=username, conn=connection_id,
+                              reason=reason)
+            if locked:
+                self.audit.record("ACCOUNT_LOCKED", user=username,
+                                  failures=self._max_failed,
+                                  seconds=self._lockout)
             raise LoginError(GENERIC_LOGIN_ERROR)
 
         with self._lock:
             self._failures.pop(username, None)
-            return self._new_session(username, connection_id)
+            token, expired = self._new_session(username, connection_id)
+        self._log_expired(expired)
+        self.audit.record("LOGIN_OK", user=username, conn=connection_id)
+        return token
 
     # ---- session tokens --------------------------------------------------
     def _new_session(self, username, connection_id):
-        """Create and store a token. Call with the lock held."""
-        self._purge_expired()            # keeps the table from growing forever
+        """Create and store a token. Call with the lock held.
+        Returns (token, usernames of sessions that expired meanwhile)."""
+        expired = self._purge_expired()  # keeps the table from growing forever
         token = secrets.token_urlsafe(SESSION_TOKEN_BYTES)
         self._sessions[_token_id(token)] = _Session(
             username, connection_id, self._clock())
-        return token
+        return token, expired
 
     def _purge_expired(self):
-        """Drop idle sessions. Call with the lock held. Returns the count."""
+        """Drop idle sessions. Call with the lock held.
+        Returns the usernames of the removed sessions."""
         now = self._clock()
         expired = [tid for tid, s in self._sessions.items()
                    if now - s.last_used >= self._idle]
-        for tid in expired:
-            del self._sessions[tid]
-        return len(expired)
+        return [self._sessions.pop(tid).username for tid in expired]
+
+    def _log_expired(self, usernames):
+        for name in usernames:
+            self.audit.record("SESSION_EXPIRED", user=name)
 
     def validate_token(self, token, connection_id=None):
         """Check the token sent with a request and return its username.
@@ -426,23 +474,39 @@ class AuthService:
         with self._lock:
             session = self._sessions.get(tid) if tid else None
             if session is None:
-                raise SessionError()
-            now = self._clock()
-            if now - session.last_used >= self._idle:
+                problem = "unknown_token"
+            elif self._clock() - session.last_used >= self._idle:
                 del self._sessions[tid]
-                raise SessionError()
-            if (session.connection_id is not None
+                problem = "expired"
+            elif (session.connection_id is not None
                     and session.connection_id != connection_id):
                 del self._sessions[tid]
-                raise SessionError()
-            session.last_used = now
-            return session.username
+                problem = "wrong_connection"
+            else:
+                session.last_used = self._clock()
+                return session.username
+
+        user = session.username if session else None
+        if problem == "expired":
+            self.audit.record("SESSION_EXPIRED", user=user)
+        elif problem == "wrong_connection":
+            self.audit.record("SESSION_REVOKED", user=user,
+                              conn=connection_id, reason=problem)
+        else:
+            self.audit.record("SESSION_REJECTED", conn=connection_id,
+                              reason=problem)
+        raise SessionError()
 
     def logout(self, token):
         """End the session for this token. Returns True if it was active."""
         tid = _token_id(token)
         with self._lock:
-            return tid is not None and self._sessions.pop(tid, None) is not None
+            session = self._sessions.pop(tid, None) if tid else None
+        if session is None:
+            return False
+        self.audit.record("LOGOUT", user=session.username,
+                          conn=session.connection_id)
+        return True
 
     def end_connection(self, connection_id):
         """Called when a client disconnects: end every session bound to that
@@ -452,22 +516,27 @@ class AuthService:
         with self._lock:
             ended = [tid for tid, s in self._sessions.items()
                      if s.connection_id == connection_id]
-            for tid in ended:
-                del self._sessions[tid]
-            return len(ended)
+            users = [self._sessions.pop(tid).username for tid in ended]
+        for name in users:
+            self.audit.record("DISCONNECT", user=name, conn=connection_id)
+        return len(users)
 
     def purge_expired_sessions(self):
         """Remove idle sessions (the server can call this periodically).
         Returns how many were removed."""
         with self._lock:
-            return self._purge_expired()
+            expired = self._purge_expired()
+        self._log_expired(expired)
+        return len(expired)
 
     def active_sessions(self, username=None):
         """Number of live sessions, for one user or in total."""
         with self._lock:
-            self._purge_expired()
-            return sum(1 for s in self._sessions.values()
-                       if username is None or s.username == username)
+            expired = self._purge_expired()
+            count = sum(1 for s in self._sessions.values()
+                        if username is None or s.username == username)
+        self._log_expired(expired)
+        return count
 
 
 class _Session:
