@@ -1,5 +1,8 @@
 """Demo of the session-key life cycle (Phase 3 report): generation, signed
-sharing, rotation after the message limit and destruction on logout."""
+sharing, rotation after the message limit, replay protection and
+destruction on logout."""
+
+import time
 
 from crypto.block_cipher import IntegrityError, decrypt_message, encrypt_message
 from crypto.errors import KeyWrapError
@@ -61,7 +64,25 @@ except IntegrityError as e:
 print("  Bob reads new msg  ->",
       decrypt_message(bob_keys.get_session_key("alice"), new_msg))
 
-print("\n[4] LOGOUT")
+print("\n[4] REPLAY ATTACKS ON KEY SHARES")
+print("  envelope timestamp =", envelope["timestamp"],
+      " nonce =", envelope["nonce"])
+try:      # attacker resends Alice's recorded v1 share to roll Bob back
+    km.accept_shared_session_key(envelope, bob, alice.publickey(), alice_fp,
+                                 "bob")
+except KeyWrapError as e:
+    print("  resend old v1 share-> KeyWrapError:", e)
+old_share = km.share_session_key(km.new_session_key(), bob.publickey(), alice,
+                                 "alice", "bob")
+try:      # the same kind of share, delivered 6 minutes later
+    km.accept_shared_session_key(old_share, bob, alice.publickey(), alice_fp,
+                                 "bob", clock=lambda: time.time() + 6 * 60)
+except KeyWrapError as e:
+    print("  share 6 min later  -> KeyWrapError:", e)
+print("  Bob's key is still -> v2:",
+      bob_keys.get_session_key("alice") == k2)
+
+print("\n[5] LOGOUT")
 print("  destroyed          =", alice_keys.destroy_session_keys(), "key(s)")
 try:
     alice_keys.get_session_key("bob")
