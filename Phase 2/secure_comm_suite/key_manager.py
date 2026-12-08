@@ -612,11 +612,11 @@ MAX_KEY_FILE_SIZE = 64 * 1024        # a 2048-bit PEM is ~2 KB; refuse junk
 
 # same rule as the SRS: 3-20 letters, digits or underscore.
 # it also stops names like "../bob" from escaping client_data/
-_USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
+_USERNAME_RE = re.compile(r"[A-Za-z0-9_]{3,20}")   # use fullmatch: "$" would accept a trailing newline
 
 
 def _check_username(username):
-    if not isinstance(username, str) or not _USERNAME_RE.match(username):
+    if not isinstance(username, str) or not _USERNAME_RE.fullmatch(username):
         raise CryptoError("username must be 3-20 letters, digits or underscore")
 
 

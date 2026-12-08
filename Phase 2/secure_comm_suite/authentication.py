@@ -124,7 +124,7 @@ def dummy_verify(password):
 
 USERNAME_MIN, USERNAME_MAX = 3, 20
 PASSWORD_MIN = 8
-_USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
+_USERNAME_RE = re.compile(r"[A-Za-z0-9_]{3,20}")   # use fullmatch: "$" would accept a trailing newline
 
 MAX_FAILED_ATTEMPTS = 5          # consecutive failures before lockout
 LOCKOUT_SECONDS = 5 * 60         # lockout length
@@ -184,7 +184,7 @@ class SessionError(AuthError):
 # --------------------------------------------------------------------------
 def validate_username(username):
     """3-20 characters: letters, digits or underscore."""
-    if not isinstance(username, str) or not _USERNAME_RE.match(username):
+    if not isinstance(username, str) or not _USERNAME_RE.fullmatch(username):
         raise CredentialError(
             f"Username must be {USERNAME_MIN}-{USERNAME_MAX} characters: "
             "letters, digits or underscore"
@@ -242,7 +242,7 @@ def _load_users(path):
 
     users = data["users"]
     for name, record in users.items():
-        if (not isinstance(name, str) or not _USERNAME_RE.match(name)
+        if (not isinstance(name, str) or not _USERNAME_RE.fullmatch(name)
                 or not isinstance(record, dict)
                 or not _RECORD_FIELDS.issubset(record)):
             raise AuthError("user database has an invalid record")
@@ -432,12 +432,21 @@ class AuthService:
         """Copy the in-memory lockout state of a registered account into
         users.json (only if it changed). Call with the lock held.
 
+        Equal timing: for a registered account a failed login always changes
+        the saved state, so users.json is rewritten before the reply. For an
+        unknown username nothing is saved (memory only), but the same file
+        write is still done, with unchanged content. Otherwise a slower reply
+        would reveal that the account exists. This is only called when the
+        lockout state changed (a failure or an expired lock), so both cases
+        do exactly one write.
+
         A failed write is logged but never turns a refused login into a
         crash; the in-memory state still applies until the next restart.
         """
         record = self._users.get(username)
         if record is None:
-            return                         # unknown user: memory only
+            self._write_users(username)    # same cost as a real account
+            return
         count, until = self._failures.get(username, (0, None))
         until_text = _to_utc_text(until) if until is not None else None
         if (record.get("failed_attempts", 0) == count
@@ -445,6 +454,10 @@ class AuthService:
             return
         record["failed_attempts"] = count
         record["locked_until"] = until_text
+        self._write_users(username)
+
+    def _write_users(self, username):
+        """Rewrite users.json from memory. Call with the lock held."""
         try:
             _save_users(self._path, self._users)
         except OSError as exc:
@@ -464,7 +477,7 @@ class AuthService:
         whether an account exists. (The audit log, which only the server
         operator can read, does record the real reason.)
         """
-        if not isinstance(username, str) or not _USERNAME_RE.match(username):
+        if not isinstance(username, str) or not _USERNAME_RE.fullmatch(username):
             dummy_verify(password)
             self.audit.record("LOGIN_FAIL", user=username, conn=connection_id,
                               reason="invalid_username")

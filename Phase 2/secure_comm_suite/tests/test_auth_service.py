@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import authentication as auth
 from crypto.errors import CryptoError
@@ -46,6 +47,12 @@ class CredentialValidationTests(unittest.TestCase):
             with self.assertRaises(auth.CredentialError) as ctx:
                 auth.validate_password(password)
             self.assertIn(text, str(ctx.exception))
+
+    def test_trailing_newline_username_rejected(self):
+        # "$" in a regex also matches before a final newline
+        for name in ("alice\n", "alice\r\n", "\nalice", "ali\nce"):
+            with self.assertRaises(auth.CredentialError, msg=repr(name)):
+                auth.validate_username(name)
 
     def test_password_must_not_equal_username(self):
         with self.assertRaises(auth.CredentialError):
@@ -313,6 +320,51 @@ class LockoutPersistenceTests(AuthServiceTestCase):
                 json.dump(data, f)
             with self.assertRaises(auth.AuthError, msg=f"{field}={value!r}"):
                 self.new_service()
+
+    def test_lookalike_username_cannot_register_or_log_in(self):
+        with self.assertRaises(auth.CredentialError):
+            self.service.register("alice\n", "Other#Pass99", self.alice_pem)
+        self.assertEqual(len(self.service), 1)
+        with self.assertRaises(auth.LoginError) as ctx:
+            self.service.verify_login("alice\n", PASSWORD)
+        self.assertEqual(str(ctx.exception), auth.GENERIC_LOGIN_ERROR)
+
+    def test_lookalike_username_in_file_rejected(self):
+        with open(self.users_file, encoding="utf-8") as f:
+            data = json.load(f)
+        data["users"]["alice\n"] = data["users"]["alice"]
+        with open(self.users_file, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        with self.assertRaises(auth.AuthError):
+            self.new_service()
+
+    def test_failed_login_does_same_file_work_for_unknown_user(self):
+        """A real account's failure rewrites users.json; an unknown name
+        must do the same write, or the slower reply reveals the account."""
+        writes = []
+        real_save = auth._save_users
+
+        def counting_save(path, users):
+            writes.append(path)
+            real_save(path, users)
+
+        with mock.patch.object(auth, "_save_users", counting_save):
+            for user in ("alice", "mallory"):
+                writes.clear()
+                for _ in range(auth.MAX_FAILED_ATTEMPTS):
+                    self.fail(user=user)
+                self.assertEqual(len(writes), auth.MAX_FAILED_ATTEMPTS,
+                                 msg=user)
+
+            # lock expiry is also one write for each
+            self.clock.now += auth.LOCKOUT_SECONDS
+            for user in ("alice", "mallory"):
+                writes.clear()
+                self.assertFalse(self.service.is_locked(user))
+                self.assertEqual(len(writes), 1, msg=user)
+
+        with open(self.users_file, encoding="utf-8") as f:
+            self.assertNotIn("mallory", f.read())
 
     def test_save_failure_still_refuses_login(self):
         # point the service at a path whose "folder" is a file: writing fails

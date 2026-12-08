@@ -168,7 +168,7 @@ class ContactPinningTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.path))
 
     def test_invalid_names_rejected(self):
-        for name in ("../evil", "a", "bad name", None):
+        for name in ("../evil", "a", "bad name", None, "bob\n"):
             with self.assertRaises(CryptoError, msg=repr(name)):
                 self.check(name, self.bob_pem)
         with self.assertRaises(CryptoError):
