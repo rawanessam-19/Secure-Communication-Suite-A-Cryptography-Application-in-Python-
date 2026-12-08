@@ -15,6 +15,7 @@ import datetime
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -245,7 +246,33 @@ def _load_users(path):
                 or not isinstance(record, dict)
                 or not _RECORD_FIELDS.issubset(record)):
             raise AuthError("user database has an invalid record")
+        # lockout fields (optional, so files written before they existed
+        # still load; missing means no failures)
+        count = record.get("failed_attempts", 0)
+        locked_until = record.get("locked_until")
+        if type(count) is not int or count < 0:
+            raise AuthError("user database has an invalid record")
+        if locked_until is not None:
+            try:
+                _from_utc_text(locked_until)
+            except (TypeError, ValueError) as exc:
+                raise AuthError("user database has an invalid record") from exc
     return users
+
+
+def _to_utc_text(timestamp):
+    """Seconds since the epoch -> "2026-12-08T10:20:00Z" (rounded up, so a
+    saved lockout never ends earlier than it should)."""
+    return (datetime.datetime.fromtimestamp(math.ceil(timestamp),
+                                            datetime.timezone.utc)
+            .isoformat(timespec="seconds").replace("+00:00", "Z"))
+
+
+def _from_utc_text(text):
+    """Inverse of _to_utc_text. Raises ValueError/TypeError if malformed."""
+    if not isinstance(text, str) or not text.endswith("Z"):
+        raise ValueError("expected a UTC time ending in Z")
+    return datetime.datetime.fromisoformat(text[:-1] + "+00:00").timestamp()
 
 
 def _save_users(path, users):
@@ -262,8 +289,14 @@ class AuthService:
 
     Thread-safe: the server runs one handler thread per client. PBKDF2 runs
     outside the lock so one slow login does not block the others.
-    Failed-attempt counters and session tokens live in memory only, so a
-    server restart logs everybody out.
+
+    The lockout state of registered accounts (failed_attempts, locked_until)
+    is saved in users.json, so restarting the server does not unlock an
+    account that is under attack. Counters for unknown usernames stay in
+    memory only: writing them to disk would let anyone grow the file by
+    guessing names. Session tokens live in memory only, so a server restart
+    logs everybody out. `clock` must return wall-clock seconds (time.time)
+    because locked_until is stored as a UTC time.
 
     Security events (registrations, logins, failures, lockouts, logouts,
     rejected tokens) are written to the audit log, by default audit.log
@@ -275,7 +308,7 @@ class AuthService:
                  max_failed_attempts=MAX_FAILED_ATTEMPTS,
                  lockout_seconds=LOCKOUT_SECONDS,
                  session_idle_seconds=SESSION_IDLE_SECONDS,
-                 clock=time.monotonic, audit_log=None):
+                 clock=time.time, audit_log=None):
         self._path = users_file
         self._max_failed = max_failed_attempts
         self._lockout = lockout_seconds
@@ -284,6 +317,12 @@ class AuthService:
         self._lock = threading.Lock()
         self._users = _load_users(users_file)
         self._failures = {}       # username -> [count, locked_until]
+        for name, record in self._users.items():     # restore saved lockouts
+            count = record.get("failed_attempts", 0)
+            until = record.get("locked_until")
+            if count or until:
+                self._failures[name] = [
+                    count, _from_utc_text(until) if until else None]
         # SHA-256(token) -> _Session. Only the hash is kept, so a memory
         # dump or a debug print of this dict does not reveal usable tokens.
         self._sessions = {}
@@ -336,6 +375,8 @@ class AuthService:
             password_record,
             public_key=export_public(public_key).decode("ascii"),
             fingerprint=fingerprint(public_key),
+            failed_attempts=0,
+            locked_until=None,
             created_at=datetime.datetime.now(datetime.timezone.utc)
                                .isoformat(timespec="seconds"),
         )
@@ -368,6 +409,7 @@ class AuthService:
         left = entry[1] - self._clock()
         if left <= 0:
             del self._failures[username]   # lockout over: start counting again
+            self._save_lockout(username)
             return 0
         return left
 
@@ -380,10 +422,34 @@ class AuthService:
         with self._lock:
             entry = self._failures.setdefault(username, [0, None])
             entry[0] += 1
-            if entry[0] >= self._max_failed:
+            locked = entry[0] >= self._max_failed
+            if locked:
                 entry[1] = self._clock() + self._lockout
-                return True
-            return False
+            self._save_lockout(username)
+            return locked
+
+    def _save_lockout(self, username):
+        """Copy the in-memory lockout state of a registered account into
+        users.json (only if it changed). Call with the lock held.
+
+        A failed write is logged but never turns a refused login into a
+        crash; the in-memory state still applies until the next restart.
+        """
+        record = self._users.get(username)
+        if record is None:
+            return                         # unknown user: memory only
+        count, until = self._failures.get(username, (0, None))
+        until_text = _to_utc_text(until) if until is not None else None
+        if (record.get("failed_attempts", 0) == count
+                and record.get("locked_until") == until_text):
+            return
+        record["failed_attempts"] = count
+        record["locked_until"] = until_text
+        try:
+            _save_users(self._path, self._users)
+        except OSError as exc:
+            self.audit.record("STORE_ERROR", user=username,
+                              reason=type(exc).__name__)
 
     # ---- login -----------------------------------------------------------
     def verify_login(self, username, password, connection_id=None):
@@ -435,6 +501,7 @@ class AuthService:
 
         with self._lock:
             self._failures.pop(username, None)
+            self._save_lockout(username)       # reset the saved counter
             token, expired = self._new_session(username, connection_id)
         self._log_expired(expired)
         self.audit.record("LOGIN_OK", user=username, conn=connection_id)

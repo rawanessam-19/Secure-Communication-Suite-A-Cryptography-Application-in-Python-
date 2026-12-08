@@ -216,6 +216,112 @@ class LoginTests(AuthServiceTestCase):
             self.service.verify_login("alice", PASSWORD)
 
 
+class LockoutPersistenceTests(AuthServiceTestCase):
+    """The lockout state of registered accounts is saved in users.json."""
+
+    def setUp(self):
+        super().setUp()
+        self.service.register("alice", PASSWORD, self.alice_pem)
+
+    def record(self):
+        with open(self.users_file, encoding="utf-8") as f:
+            return json.load(f)["users"]["alice"]
+
+    def fail(self, service=None, user="alice"):
+        with self.assertRaises(auth.LoginError):
+            (service or self.service).verify_login(user, "wrong#Pass1")
+
+    def test_new_record_has_lockout_fields(self):
+        record = self.record()
+        self.assertEqual(record["failed_attempts"], 0)
+        self.assertIsNone(record["locked_until"])
+
+    def test_failures_are_saved(self):
+        self.fail()
+        self.fail()
+        self.assertEqual(self.record()["failed_attempts"], 2)
+        self.assertIsNone(self.record()["locked_until"])
+
+    def test_lock_survives_restart(self):
+        for _ in range(auth.MAX_FAILED_ATTEMPTS):
+            self.fail()
+        record = self.record()
+        self.assertEqual(record["failed_attempts"], auth.MAX_FAILED_ATTEMPTS)
+        self.assertTrue(record["locked_until"].endswith("Z"))
+
+        restarted = self.new_service()
+        self.assertTrue(restarted.is_locked("alice"))
+        with self.assertRaises(auth.AccountLockedError):
+            restarted.verify_login("alice", PASSWORD)
+
+        # and it still ends on time after the restart
+        self.clock.now += auth.LOCKOUT_SECONDS
+        self.assertFalse(restarted.is_locked("alice"))
+        self.assertTrue(restarted.verify_login("alice", PASSWORD))
+
+    def test_counter_survives_restart(self):
+        for _ in range(auth.MAX_FAILED_ATTEMPTS - 1):
+            self.fail()
+        restarted = self.new_service()
+        self.fail(restarted)                         # 5th failure overall
+        self.assertTrue(restarted.is_locked("alice"))
+
+    def test_success_and_expiry_reset_saved_state(self):
+        self.fail()
+        self.service.verify_login("alice", PASSWORD)
+        self.assertEqual(self.record()["failed_attempts"], 0)
+
+        for _ in range(auth.MAX_FAILED_ATTEMPTS):
+            self.fail()
+        self.clock.now += auth.LOCKOUT_SECONDS
+        self.assertFalse(self.service.is_locked("alice"))
+        record = self.record()
+        self.assertEqual(record["failed_attempts"], 0)
+        self.assertIsNone(record["locked_until"])
+
+    def test_unknown_users_not_written_to_file(self):
+        for _ in range(auth.MAX_FAILED_ATTEMPTS):
+            self.fail(user="mallory")
+        self.assertTrue(self.service.is_locked("mallory"))
+        with open(self.users_file, encoding="utf-8") as f:
+            self.assertNotIn("mallory", f.read())
+
+    def test_old_file_without_lockout_fields_still_loads(self):
+        with open(self.users_file, encoding="utf-8") as f:
+            data = json.load(f)
+        del data["users"]["alice"]["failed_attempts"]
+        del data["users"]["alice"]["locked_until"]
+        with open(self.users_file, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        service = self.new_service()
+        self.assertFalse(service.is_locked("alice"))
+        self.fail(service)
+        self.assertEqual(self.record()["failed_attempts"], 1)
+
+    def test_invalid_lockout_fields_rejected(self):
+        with open(self.users_file, encoding="utf-8") as f:
+            good = json.load(f)
+        for field, value in (("failed_attempts", -1),
+                             ("failed_attempts", "3"),
+                             ("failed_attempts", True),
+                             ("locked_until", "tomorrow"),
+                             ("locked_until", "2026-12-08T10:20:00"),
+                             ("locked_until", 12345)):
+            data = json.loads(json.dumps(good))
+            data["users"]["alice"][field] = value
+            with open(self.users_file, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            with self.assertRaises(auth.AuthError, msg=f"{field}={value!r}"):
+                self.new_service()
+
+    def test_save_failure_still_refuses_login(self):
+        # point the service at a path whose "folder" is a file: writing fails
+        self.service._path = os.path.join(self.users_file, "x.json")
+        self.fail()                                  # LoginError, no crash
+        self.assertTrue(any("STORE_ERROR" in line
+                            for line in self.service.audit.read_lines()))
+
+
 class SessionTokenTests(AuthServiceTestCase):
     @classmethod
     def setUpClass(cls):
