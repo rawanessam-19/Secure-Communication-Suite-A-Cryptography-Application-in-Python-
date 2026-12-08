@@ -10,8 +10,8 @@ Rawan's Phase 3 implementation:
 Uses RSA-OAEP, RSA-PSS and SHA-256.
 Includes strict envelope and input validation.
 
-Later sections: session-key life cycle, encrypted key storage and
-contact pinning (trust on first use, contacts.json).
+Later sections: session-key life cycle, encrypted key storage, the server
+key pair and contact pinning (trust on first use, contacts.json).
 """
 
 import base64
@@ -26,6 +26,8 @@ import threading
 import time
 
 from Crypto.PublicKey.RSA import RsaKey
+
+from config import RSA_BITS
 
 from crypto.block_cipher import KEY_SIZE, generate_key
 from crypto.errors import CryptoError, KeyLoadError, KeyWrapError
@@ -656,6 +658,78 @@ def change_identity_password(username, old_password, new_password,
     folder = _user_dir(username, base_dir)
     save_private_key(key, os.path.join(folder, PRIVATE_KEY_FILE),
                      new_password, overwrite=True)
+
+
+# ==========================================================================
+# Server key pair (System Design Document, Section 4.4 Table 8, Section 5.2)
+#
+#   server_data/server_key.pem   RSA-2048, PKCS#8 encrypted with the server
+#                                passphrase (scrypt + AES-128-CBC)
+#
+#   * load_or_create_server_key(passphrase) -> (RsaKey, created)
+#       called by the server at start-up: generates the key on the first
+#       start, loads it on every later start
+#   * create_server_key / load_server_key / server_key_exists
+#
+# Clients wrap the channel key K_ch with the server's public key and pin the
+# server's fingerprint, so the key must stay the same across restarts. A
+# wrong passphrase or a damaged file is therefore an error: the server never
+# silently generates a replacement key.
+# ==========================================================================
+
+DEFAULT_SERVER_DIR = "server_data"
+SERVER_KEY_FILE = "server_key.pem"
+SERVER_PASSPHRASE_MIN = 8
+
+# stops two threads in one server process from both generating a key
+_server_key_lock = threading.Lock()
+
+
+def _server_key_path(base_dir):
+    return os.path.join(base_dir, SERVER_KEY_FILE)
+
+
+def server_key_exists(base_dir=DEFAULT_SERVER_DIR):
+    return os.path.isfile(_server_key_path(base_dir))
+
+
+def create_server_key(passphrase, base_dir=DEFAULT_SERVER_DIR,
+                      overwrite=False):
+    """Generate the server's RSA-2048 key pair and save it encrypted.
+
+    Refuses to replace an existing key unless overwrite=True, because every
+    client that pinned the old fingerprint would then reject the server.
+    Returns the private RsaKey.
+    """
+    if not isinstance(passphrase, str) or len(passphrase) < SERVER_PASSPHRASE_MIN:
+        raise CryptoError(
+            f"server passphrase must be at least {SERVER_PASSPHRASE_MIN} "
+            "characters")
+    key = generate_keypair()
+    save_private_key(key, _server_key_path(base_dir), passphrase,
+                     overwrite=overwrite)
+    return key
+
+
+def load_server_key(passphrase, base_dir=DEFAULT_SERVER_DIR):
+    """Load and decrypt the server key. Raises KeyLoadError if the file is
+    missing or damaged, the passphrase is wrong, or the key is too short."""
+    key = load_private_key(_server_key_path(base_dir), passphrase)
+    if key.size_in_bits() < RSA_BITS:
+        raise KeyLoadError("server key is shorter than 2048 bits")
+    return key
+
+
+def load_or_create_server_key(passphrase, base_dir=DEFAULT_SERVER_DIR):
+    """Server start-up: return (key, created).
+
+    created is True on the first start, when a new key was generated (the
+    server should then print its fingerprint so clients can pin it).
+    """
+    with _server_key_lock:
+        if server_key_exists(base_dir):
+            return load_server_key(passphrase, base_dir), False
+        return create_server_key(passphrase, base_dir), True
 
 
 # ==========================================================================
