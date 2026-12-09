@@ -2,6 +2,8 @@
 """Session controller for the Secure Communication Suite."""
 
 import threading
+import uuid
+from datetime import datetime, timezone
 
 from auth.auth_client import AuthClient
 from key_manager import SessionKeyManager
@@ -76,6 +78,54 @@ class SessionController:
             transport.set_token(session.token)
 
         return session
+
+    def send_message(self, recipient, message):
+        """Submit a text message to the authenticated relay server."""
+        session = self.require_session()
+        recipient = recipient.strip() if isinstance(recipient, str) else ""
+        message = message.strip() if isinstance(message, str) else ""
+        if not recipient:
+            raise ValueError("Enter a recipient username.")
+        if not message:
+            raise ValueError("Message cannot be empty.")
+        if recipient.casefold() == session.username.casefold():
+            raise ValueError("You cannot send a message to yourself.")
+
+        transport = self.auth_client.transport
+        if not hasattr(transport, "send_packet"):
+            raise ConnectionError("The network messaging transport is unavailable.")
+        message_id = str(uuid.uuid4())
+        sent_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        reply = transport.request({
+            "type": "CHAT", "to": recipient, "text": message,
+            "message_id": message_id,
+        })
+        if reply.get("type") == "ERROR":
+            raise RuntimeError(reply.get("message", "The server rejected the message."))
+        if reply.get("type") != "CHAT_ACCEPTED":
+            raise RuntimeError("The server did not confirm that the message was saved.")
+        return {
+            "message_id": reply.get("message_id", message_id),
+            "sent_at": reply.get("sent_at", sent_at),
+        }
+
+    def acknowledge_message(self, message_id):
+        """Acknowledge a message after it has been placed in the chat UI."""
+        self.require_session()
+        transport = self.auth_client.transport
+        transport.send({"type": "CHAT_ACK", "message_id": message_id})
+
+    def get_conversation_history(self, username):
+        """Return persisted conversation history with a contact."""
+        self.require_session()
+        reply = self.auth_client.transport.request({
+            "type": "GET_HISTORY", "username": username.strip()
+        })
+        if reply.get("type") == "ERROR":
+            raise RuntimeError(reply.get("message", "Could not load history."))
+        if reply.get("type") != "HISTORY":
+            raise RuntimeError("The server returned an invalid history response.")
+        return reply.get("messages", [])
 
     def logout(self):
 

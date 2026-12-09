@@ -9,6 +9,16 @@
       "password_hash": "8b7icMScD+Ps/U35jYQBGA+hIhdfZsBewlbgIKIfqBs=",
       "public_key": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAssV6O1Nc9f+3xSOW0tD2\nzFdWUzQr3TMCmIJx+Qo8R0GfoPX/6SYQE9lGDX2WfmAJP1VsJeFJJQIrYrAuDy3d\n0HY6iIvwKRdO8WzZ4+r6Xp3owzGn7U1IIiMKvg+nOUhvdrDCQOOpoJjcg00WyE38\niSqtRTPoEpZgSEE7qvqsZMa5b59Nl00h0/UeK2GheD+cHBRd4BDrLuPf6y4qQOZ4\ng8k1CHfv4PBB1dW7NZtTaDzLorkbjBHmXMmvPTwWA8MyAmmEGHOYYg3vj3ckZCPs\n60Mm009vfzpmkkiJkTGfgm1kHiZ0b5aCZHjh6GVZYZqHCTciXlorxG+oPJe+G4oR\nbwIDAQAB\n-----END PUBLIC KEY-----",
       "salt": "lCISsIqnNLunoUMWXHwVIQ=="
+    },
+    "rawan2": {
+      "created_at": "2026-12-09T15:42:28+00:00",
+      "failed_attempts": 0,
+      "fingerprint": "C81B:B20C:B1AE:D7CD:C041:EB15:DF64:03D0:899D:DF89:8279:D1AE:D84C:B178:6874:305C",
+      "iterations": 600000,
+      "locked_until": null,
+      "password_hash": "pJVKf1feKh42hZmcjzxZZY9UCajVJEzWkvuHqp6Ok00=",
+      "public_key": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApI6mJwlejgON22PCiihB\nHyOD1alRfdWCug+LhJ+gUptpp1c1PRype5/hffGN1GNSUHHP2/AGNoGE6KPkhiM6\nNoAyH+9uXEhVzzbC/RhfPMA2f8M1v21gErIOo9DJqsXY3oCuKKgI4TRfR6nuPcUi\nrHbh34v6dR/Gpj3NsIb1cEe2FyyvcWNxwleNHpxD9yeTdtU/kFHDscLt3+u8at62\nPFGDQiisTCpNlKe3wp4q4tzk4Hwax/Jk9knU4mDK2QTM4S4xQX4E1GIDzANGMGEQ\nHhEnsvC/KCLMN9l0iQieVSlS7kGsvxMiT8tpp0GEyjB+WXrWl6/t2ikoE9CSdPeZ\nxQIDAQAB\n-----END PUBLIC KEY-----",
+      "salt": "f+9aC8znlX48PfMFJAZoog=="
     }
   },
   "version": 1
