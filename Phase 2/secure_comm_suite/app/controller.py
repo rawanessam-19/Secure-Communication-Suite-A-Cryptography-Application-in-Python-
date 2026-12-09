@@ -1,25 +1,5 @@
-"""
-controller.py - Session controller (CSE461, Phase 4; SDD Section 3.2)
 
-Owns everything that belongs to one logged-in user on the client:
-
-    session        username, session token and unlocked private key
-    session_keys   SessionKeyManager with the conversation keys K_AB
-
-    register(username, password, confirm) -> fingerprint
-    login(username, password)             -> Session
-    logout()                              ends the session (SDD demo step 12)
-    session_expired()                     the server refused the token
-
-On logout or expiry every conversation key is wiped
-(destroy_session_keys), the token is sent back to the server, and the
-private key and token are forgotten. Listeners registered with
-add_logout_listener() are told why, so the GUI can return to the login
-window.
-
-This step covers authentication and sessions. The worker and network
-threads that the controller will also own are added with the network layer.
-"""
+"""Session controller for the Secure Communication Suite."""
 
 import threading
 
@@ -31,18 +11,27 @@ REASON_EXPIRED = "expired"
 
 
 class NotLoggedInError(Exception):
-    """An action needs a logged-in user."""
+    """Raised when an operation requires an active session."""
 
 
 class SessionController:
+
     def __init__(self, auth_client: AuthClient):
         self.auth_client = auth_client
         self.session = None
         self.session_keys = None
-        self._listeners = []
-        self._lock = threading.Lock()
 
-    # ---- state -----------------------------------------------------------
+        self._listeners = []
+        self._lock = threading.RLock()
+
+        # Monitor unexpected network disconnections.
+        transport = self.auth_client.transport
+
+        if hasattr(transport, "on_disconnect"):
+            transport.on_disconnect(
+                lambda reason: self.session_expired()
+            )
+
     @property
     def is_logged_in(self):
         with self._lock:
@@ -57,52 +46,97 @@ class SessionController:
         with self._lock:
             if self.session is None:
                 raise NotLoggedInError("You are not logged in")
+
             return self.session
 
     def add_logout_listener(self, callback):
-        """callback(reason) is called after every logout or expiry."""
-        self._listeners.append(callback)
+        with self._lock:
+            self._listeners.append(callback)
 
-    # ---- registration and login -----------------------------------------
     def register(self, username, password, confirm=None):
-        return self.auth_client.register(username, password, confirm)
+        return self.auth_client.register(
+            username, password, confirm
+        )
 
     def login(self, username, password):
-        """Log in and start a new session. Any previous session is ended
-        first, so two users never share one controller."""
+
         if self.is_logged_in:
             self.logout()
+
         session = self.auth_client.login(username, password)
+
         with self._lock:
             self.session = session
             self.session_keys = SessionKeyManager()
+
+        # Attach the authenticated token to future network requests.
+        transport = self.auth_client.transport
+
+        if hasattr(transport, "set_token"):
+            transport.set_token(session.token)
+
         return session
 
-    # ---- ending the session ----------------------------------------------
     def logout(self):
-        """End the session: wipe keys, tell the server, forget secrets.
-        Safe to call when not logged in."""
-        session = self._clear()
-        if session is None:
-            return False
-        self.auth_client.logout(session)
-        self._notify(REASON_LOGOUT)
+
+        with self._lock:
+            session = self.session
+
+            if session is None:
+                return False
+
+            self.session = None
+
+            keys = self.session_keys
+            self.session_keys = None
+
+        # Destroy conversation keys before returning to login.
+        if keys is not None:
+            keys.destroy_session_keys()
+
+        try:
+            self.auth_client.logout(session)
+        finally:
+            transport = self.auth_client.transport
+
+            if hasattr(transport, "set_token"):
+                transport.set_token(None)
+
+            self._notify(REASON_LOGOUT)
+
         return True
 
     def session_expired(self):
-        """The server answered "Invalid or expired session": clear the local
-        state without contacting the server (the token is already dead)."""
-        if self._clear() is not None:
-            self._notify(REASON_EXPIRED)
 
-    def _clear(self):
         with self._lock:
-            session, self.session = self.session, None
-            keys, self.session_keys = self.session_keys, None
+            session = self.session
+
+            if session is None:
+                return
+
+            self.session = None
+
+            keys = self.session_keys
+            self.session_keys = None
+
         if keys is not None:
             keys.destroy_session_keys()
-        return session
+
+        transport = self.auth_client.transport
+
+        if hasattr(transport, "set_token"):
+            transport.set_token(None)
+
+        self._notify(REASON_EXPIRED)
 
     def _notify(self, reason):
-        for callback in list(self._listeners):
-            callback(reason)
+
+        with self._lock:
+            listeners = list(self._listeners)
+
+        for callback in listeners:
+            try:
+                callback(reason)
+            except Exception:
+                # A GUI listener must not interrupt session cleanup.
+                pass

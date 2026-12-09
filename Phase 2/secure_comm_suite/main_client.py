@@ -1,34 +1,49 @@
-"""
-main_client.py - Starts the SecureChat client (CSE461, Phase 4)
 
-    python main_client.py
-
-LOCAL MODE: the network layer (secure channel and relay server) is not
-built yet, so the client talks to an AuthService running in the same
-process through LocalTransport. Accounts are stored in
-server_data/users.json and keys in client_data/<username>/, both in the
-current folder. When the network layer is ready, only the transport below
-changes; the login window, AuthClient and SessionController stay the same.
-"""
+"""Secure Communication Suite - Network Client Entry Point."""
 
 import os
 
 from app.controller import SessionController
-from auth.auth_client import AuthClient, LocalTransport
-from authentication import AuthService
+from auth.auth_client import AuthClient
 from gui.app import run
-from key_manager import DEFAULT_CLIENT_DIR
 
-SERVER_DATA_DIR = "server_data"
+from network_client import ServerTransport
+from secure_channel import ClientChannel, KnownServers
+
+
+SERVER_HOST = os.environ.get("SCS_SERVER_HOST", "127.0.0.1")
+SERVER_PORT = int(os.environ.get("SCS_SERVER_PORT", "5050"))
+
+SERVER_ID = f"{SERVER_HOST}:{SERVER_PORT}"
 
 
 def main():
-    service = AuthService(os.path.join(SERVER_DATA_DIR, "users.json"))
-    transport = LocalTransport(service)
-    controller = SessionController(AuthClient(transport, DEFAULT_CLIENT_DIR))
+
+    known_servers = KnownServers("client_data")
+
+    def create_secure_channel():
+        return ClientChannel(
+            server_id=SERVER_ID,
+            known_servers=known_servers,
+        )
+
+    transport = ServerTransport(
+        host=SERVER_HOST,
+        port=SERVER_PORT,
+        channel_factory=create_secure_channel,
+    )
+
+    auth_client = AuthClient(transport)
+
+    controller = SessionController(auth_client)
+
     try:
         run(controller)
+
     finally:
+        if controller.is_logged_in:
+            controller.logout()
+
         transport.close()
 
 

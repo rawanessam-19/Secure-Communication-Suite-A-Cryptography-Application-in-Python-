@@ -1,0 +1,15 @@
+{
+  "users": {
+    "rawan": {
+      "created_at": "2026-12-09T14:48:35+00:00",
+      "failed_attempts": 0,
+      "fingerprint": "F15F:5B11:3D00:3BAB:3623:928D:6759:F671:0AF5:0014:0F0A:7A74:20A6:F280:C03A:EEA5",
+      "iterations": 600000,
+      "locked_until": null,
+      "password_hash": "8b7icMScD+Ps/U35jYQBGA+hIhdfZsBewlbgIKIfqBs=",
+      "public_key": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAssV6O1Nc9f+3xSOW0tD2\nzFdWUzQr3TMCmIJx+Qo8R0GfoPX/6SYQE9lGDX2WfmAJP1VsJeFJJQIrYrAuDy3d\n0HY6iIvwKRdO8WzZ4+r6Xp3owzGn7U1IIiMKvg+nOUhvdrDCQOOpoJjcg00WyE38\niSqtRTPoEpZgSEE7qvqsZMa5b59Nl00h0/UeK2GheD+cHBRd4BDrLuPf6y4qQOZ4\ng8k1CHfv4PBB1dW7NZtTaDzLorkbjBHmXMmvPTwWA8MyAmmEGHOYYg3vj3ckZCPs\n60Mm009vfzpmkkiJkTGfgm1kHiZ0b5aCZHjh6GVZYZqHCTciXlorxG+oPJe+G4oR\nbwIDAQAB\n-----END PUBLIC KEY-----",
+      "salt": "lCISsIqnNLunoUMWXHwVIQ=="
+    }
+  },
+  "version": 1
+}
