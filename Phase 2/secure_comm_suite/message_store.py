@@ -53,29 +53,42 @@ class MessageStore:
                        "ON messages(recipient_key, delivered_at, sent_at)")
             db.execute("CREATE INDEX IF NOT EXISTS idx_messages_conversation "
                        "ON messages(sender_key, recipient_key, sent_at)")
+            columns = {row["name"] for row in db.execute(
+                "PRAGMA table_info(messages)"
+            )}
+            if "reply_to" not in columns:
+                db.execute("ALTER TABLE messages ADD COLUMN reply_to TEXT")
+            db.execute("""CREATE TABLE IF NOT EXISTS message_reactions (
+                message_id TEXT NOT NULL,
+                username TEXT NOT NULL,
+                emoji TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (message_id, username),
+                FOREIGN KEY(message_id) REFERENCES messages(message_id)
+            )""")
 
     @staticmethod
     def _now():
         return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
-    def save(self, sender, recipient, body, client_message_id=None):
+    def save(self, sender, recipient, body, client_message_id=None, reply_to=None):
         message_id = str(client_message_id or uuid.uuid4())
         sent_at = self._now()
         with self._connection() as db:
             # Idempotency: a retried client packet cannot create a second row.
             db.execute("""INSERT OR IGNORE INTO messages
                 (message_id, sender, recipient, sender_key, recipient_key,
-                 body, sent_at, delivered_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, NULL)""",
+                 body, sent_at, delivered_at, reply_to)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)""",
                 (message_id, sender, recipient, sender.casefold(),
-                 recipient.casefold(), body, sent_at))
-            row = db.execute("SELECT message_id, sender, recipient, body, sent_at "
+                 recipient.casefold(), body, sent_at, reply_to))
+            row = db.execute("SELECT message_id, sender, recipient, body, sent_at, reply_to "
                              "FROM messages WHERE message_id=?", (message_id,)).fetchone()
         return dict(row)
 
     def pending(self, recipient, limit=500):
         with self._connection() as db:
-            rows = db.execute("""SELECT message_id, sender, recipient, body, sent_at
+            rows = db.execute("""SELECT message_id, sender, recipient, body, sent_at, reply_to
                 FROM messages WHERE recipient_key=? AND delivered_at IS NULL
                 ORDER BY sent_at, message_id LIMIT ?""",
                 (recipient.casefold(), int(limit))).fetchall()
@@ -91,10 +104,55 @@ class MessageStore:
     def history(self, username, peer, limit=500):
         u, p = username.casefold(), peer.casefold()
         with self._connection() as db:
-            rows = db.execute("""SELECT message_id, sender, recipient, body, sent_at
+            rows = db.execute("""SELECT message_id, sender, recipient, body, sent_at, reply_to
                 FROM messages
                 WHERE (sender_key=? AND recipient_key=?)
                    OR (sender_key=? AND recipient_key=?)
                 ORDER BY sent_at, message_id LIMIT ?""",
                 (u, p, p, u, int(limit))).fetchall()
-        return [dict(row) for row in rows]
+            result = [dict(row) for row in rows]
+            for item in result:
+                reactions = db.execute("""SELECT username, emoji FROM message_reactions
+                    WHERE message_id=? ORDER BY username""",
+                    (item["message_id"],)).fetchall()
+                item["reactions"] = [dict(r) for r in reactions]
+        return result
+
+    def participants(self, message_id):
+        with self._connection() as db:
+            row = db.execute("""SELECT sender, recipient FROM messages
+                WHERE message_id=?""", (message_id,)).fetchone()
+        return (row["sender"], row["recipient"]) if row else ()
+
+    def can_reply(self, sender, recipient, reply_to):
+        if reply_to is None:
+            return True
+        with self._connection() as db:
+            row = db.execute("""SELECT sender_key, recipient_key FROM messages
+                WHERE message_id=?""", (reply_to,)).fetchone()
+        if row is None:
+            return False
+        participants = {sender.casefold(), recipient.casefold()}
+        return {row["sender_key"], row["recipient_key"]} == participants
+
+    def react(self, username, message_id, emoji):
+        """Set or replace one user's reaction to a message."""
+        with self._connection() as db:
+            row = db.execute("""SELECT sender_key, recipient_key FROM messages
+                WHERE message_id=?""", (message_id,)).fetchone()
+            if row is None or username.casefold() not in (
+                row["sender_key"], row["recipient_key"]
+            ):
+                return False
+            if emoji is None:
+                db.execute("""DELETE FROM message_reactions
+                    WHERE message_id=? AND username=?""",
+                    (message_id, username.casefold()))
+            else:
+                db.execute("""INSERT INTO message_reactions
+                    (message_id, username, emoji, created_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(message_id, username) DO UPDATE SET
+                    emoji=excluded.emoji, created_at=excluded.created_at""",
+                    (message_id, username.casefold(), emoji, self._now()))
+        return True

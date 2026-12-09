@@ -144,7 +144,7 @@ class AuthOverTcpTests(ServerTestCase):
 
 class BadInputTests(ServerTestCase):
     def test_unsupported_type(self):
-        reply = self.connect().request({"type": "CHAT", "to": "bob"})
+        reply = self.connect().request({"type": "UNKNOWN_REQUEST"})
         self.assertEqual(reply["code"], "unsupported")
 
     def test_malformed_auth_request(self):
@@ -210,6 +210,70 @@ class ServerLifecycleTests(ServerTestCase):
     def test_port_in_use(self):
         with self.assertRaises(OSError):
             RelayServer(self.service, "127.0.0.1", self.server.port).start()
+
+
+
+
+class ChatReplyAndReactionTests(ServerTestCase):
+    def test_replies_and_reactions_work_over_tcp_and_persist(self):
+        alice = self.auth_client()
+        alice.register("alice", PASSWORD, PASSWORD)
+        alice_session = alice.login("alice", PASSWORD)
+
+        bob_dir = os.path.join(self.dir, "bob_client")
+        bob = AuthClient(self.connect(), bob_dir)
+        bob.register("bob", BOB_PASSWORD, BOB_PASSWORD)
+        bob_session = bob.login("bob", BOB_PASSWORD)
+
+        original = alice.transport.request({
+            "type": "CHAT", "to": "bob", "text": "Original message",
+            "message_id": "original-message", "token": alice_session.token
+        })
+        self.assertEqual(original["type"], "CHAT_ACCEPTED")
+
+        reply = bob.transport.request({
+            "type": "CHAT", "to": "alice", "text": "This is a reply",
+            "message_id": "reply-message", "reply_to": "original-message",
+            "token": bob_session.token
+        })
+        self.assertEqual(reply["type"], "CHAT_ACCEPTED")
+
+        reaction = bob.transport.request({
+            "type": "REACT", "message_id": "original-message",
+            "emoji": "👍", "token": bob_session.token
+        })
+        self.assertEqual(reaction["type"], "REACTION_UPDATED")
+
+        history = alice.transport.request({
+            "type": "GET_HISTORY", "username": "bob",
+            "token": alice_session.token
+        })
+        messages = history["messages"]
+        self.assertEqual(messages[1]["reply_to"], "original-message")
+        self.assertEqual(messages[0]["reactions"][0]["emoji"], "👍")
+
+    def test_reply_to_message_outside_conversation_is_rejected(self):
+        alice = self.auth_client()
+        alice.register("alice", PASSWORD, PASSWORD)
+        alice_session = alice.login("alice", PASSWORD)
+        bob = AuthClient(self.connect(), os.path.join(self.dir, "bob"))
+        bob.register("bob", BOB_PASSWORD, BOB_PASSWORD)
+        bob.login("bob", BOB_PASSWORD)
+        charlie = AuthClient(self.connect(), os.path.join(self.dir, "charlie"))
+        charlie.register("charlie", "Charlie#Pass2026", "Charlie#Pass2026")
+        charlie_session = charlie.login("charlie", "Charlie#Pass2026")
+
+        charlie.transport.request({
+            "type": "CHAT", "to": "bob", "text": "Not in Alice conversation",
+            "message_id": "charlie-message", "token": charlie_session.token
+        })
+        rejected = alice.transport.request({
+            "type": "CHAT", "to": "bob", "text": "Invalid reply",
+            "message_id": "bad-reply", "reply_to": "charlie-message",
+            "token": alice_session.token
+        })
+        self.assertEqual(rejected["type"], "ERROR")
+        self.assertEqual(rejected["code"], "bad_request")
 
 
 if __name__ == "__main__":

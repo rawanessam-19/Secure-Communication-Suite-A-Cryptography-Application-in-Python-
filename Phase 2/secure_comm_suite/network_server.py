@@ -160,6 +160,10 @@ class ClientHandler(threading.Thread):
             recipient = message.get("to")
             body = message.get("text")
             message_id = message.get("message_id")
+            reply_to = message.get("reply_to")
+            if reply_to is not None and (
+                    not isinstance(reply_to, str) or len(reply_to) > 64):
+                return _error("bad_request", "Invalid reply target.")
             if not isinstance(recipient, str) or not recipient.strip():
                 return _error("bad_request", "A recipient username is required.")
             if not isinstance(body, str) or not body.strip():
@@ -173,8 +177,10 @@ class ClientHandler(threading.Thread):
             if message_id is not None and (not isinstance(message_id, str) or len(message_id) > 64):
                 return _error("bad_request", "Invalid message ID.")
 
+            if not self.server.message_store.can_reply(sender, recipient, reply_to):
+                return _error("bad_request", "The message you are replying to was not found.")
             saved = self.server.message_store.save(
-                sender, recipient, body, message_id
+                sender, recipient, body, message_id, reply_to
             )
             # Online delivery is an optimization. The durable mailbox remains
             # pending until the recipient explicitly acknowledges the message.
@@ -200,6 +206,32 @@ class ClientHandler(threading.Thread):
                 return _error("bad_request", "Invalid message ID.")
             self.server.message_store.acknowledge(recipient, message_id)
             return None
+
+        if kind == "REACT":
+            try:
+                username = self.server.auth_service.validate_token(
+                    message.get("token"), self.connection_id
+                )
+            except Exception:
+                return _error("unauthorized", "Please log in again.")
+            message_id = message.get("message_id")
+            emoji = message.get("emoji")
+            if not isinstance(message_id, str) or not message_id:
+                return _error("bad_request", "Invalid message ID.")
+            if emoji is not None and (
+                    not isinstance(emoji, str) or len(emoji) > 16):
+                return _error("bad_request", "Invalid reaction.")
+            if not self.server.message_store.react(username, message_id, emoji):
+                return _error("not_found", "Message not found in your conversation.")
+            for participant in self.server.message_store.participants(message_id):
+                target = self.server.get_online(participant)
+                if target is not None:
+                    target.send({
+                        "type": "REACTION_UPDATE",
+                        "message_id": message_id,
+                        "by": username,
+                    })
+            return {"type": "REACTION_UPDATED", "message_id": message_id}
 
         if kind == "GET_HISTORY":
             try:
@@ -285,6 +317,7 @@ class RelayServer:
                 "from": item["sender"],
                 "text": item["body"],
                 "sent_at": item["sent_at"],
+                "reply_to": item.get("reply_to"),
             }
             if not handler.send(packet):
                 self.unregister_online(handler)
@@ -320,12 +353,19 @@ class RelayServer:
         self.stopping = True
         if self._listener is not None:
             self._listener.close()
-        for handler in self.clients:
-            handler.close()
-        for handler in self.clients:
-            handler.join(timeout=2)
+
+        # The accept loop may have registered a handler just before shutdown
+        # but not started its thread yet. Wait for that loop before joining.
         if self._accept_thread is not None:
             self._accept_thread.join(timeout=2)
+
+        handlers = self.clients
+        for handler in handlers:
+            handler.close()
+        for handler in handlers:
+            # join() raises when called before Thread.start().
+            if handler.ident is not None:
+                handler.join(timeout=2)
         self.log("stopped")
 
     def __enter__(self):

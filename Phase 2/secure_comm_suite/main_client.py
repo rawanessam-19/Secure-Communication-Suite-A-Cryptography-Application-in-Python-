@@ -6,19 +6,16 @@ import os
 from app.controller import SessionController
 from auth.auth_client import AuthClient
 from gui.app import run
-
 from network_client import ServerTransport
 from secure_channel import ClientChannel, KnownServers
 
 
 SERVER_HOST = os.environ.get("SCS_SERVER_HOST", "127.0.0.1")
 SERVER_PORT = int(os.environ.get("SCS_SERVER_PORT", "5050"))
-
 SERVER_ID = f"{SERVER_HOST}:{SERVER_PORT}"
 
 
 def main():
-
     known_servers = KnownServers("client_data")
 
     def create_secure_channel():
@@ -33,18 +30,16 @@ def main():
         channel_factory=create_secure_channel,
     )
 
-    auth_client = AuthClient(transport)
-
-    controller = SessionController(auth_client)
+    controller = SessionController(AuthClient(transport))
 
     try:
         run(controller)
-
     finally:
-        if controller.is_logged_in:
-            controller.logout()
-
-        transport.close()
+        try:
+            if controller.is_logged_in:
+                controller.logout()
+        finally:
+            transport.close()
 
 
 if __name__ == "__main__":

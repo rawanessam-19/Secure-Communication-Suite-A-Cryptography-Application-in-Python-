@@ -13,16 +13,16 @@ from gui.background import BackgroundRunner
 # ---------------------------------------------------------
 
 C = {
-    "bg": "#F3F5F8",
+    "bg": "#F2F5F7",
     "white": "#FFFFFF",
-    "navy": "#172B35",
-    "navy_soft": "#29434C",
+    "navy": "#122A35",
+    "navy_soft": "#244653",
     "text": "#1D2D38",
     "muted": "#71808C",
     "border": "#E3E9ED",
-    "accent": "#287A69",
-    "accent_hover": "#206858",
-    "accent_light": "#E7F3EF",
+    "accent": "#168A78",
+    "accent_hover": "#117362",
+    "accent_light": "#E4F4F0",
     "error": "#B3261E",
     "success": "#287A55",
     "info": "#60717C",

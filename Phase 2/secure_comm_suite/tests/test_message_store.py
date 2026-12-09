@@ -34,6 +34,43 @@ class MessageStoreTests(unittest.TestCase):
         self.store.save("rawan", "rawan2", "hello again", "same-id")
         self.assertEqual(len(self.store.pending("rawan2")), 1)
 
+    def test_reply_reference_is_persisted_in_history_and_pending(self):
+        self.store.save("rawan", "rawan2", "original", "msg-original")
+        reply = self.store.save(
+            "rawan2", "rawan", "reply text", "msg-reply", "msg-original"
+        )
+        self.assertEqual(reply["reply_to"], "msg-original")
+        pending = self.store.pending("rawan")
+        pending_reply = next(item for item in pending
+                             if item["message_id"] == "msg-reply")
+        self.assertEqual(pending_reply["reply_to"], "msg-original")
+        history = self.store.history("rawan", "rawan2")
+        self.assertEqual(history[1]["reply_to"], "msg-original")
+
+    def test_reply_target_must_belong_to_same_conversation(self):
+        self.store.save("rawan", "rawan2", "original", "msg-original")
+        self.assertTrue(self.store.can_reply("rawan2", "rawan", "msg-original"))
+        self.assertFalse(self.store.can_reply("rawan", "rawan3", "msg-original"))
+        self.assertFalse(self.store.can_reply("rawan", "rawan2", "missing"))
+
+    def test_reaction_add_replace_remove_and_history(self):
+        self.store.save("rawan", "rawan2", "hello", "msg-react")
+        self.assertTrue(self.store.react("rawan2", "msg-react", "👍"))
+        self.assertTrue(self.store.react("rawan", "msg-react", "❤️"))
+        history = self.store.history("rawan", "rawan2")
+        self.assertEqual(
+            {item["emoji"] for item in history[0]["reactions"]},
+            {"👍", "❤️"}
+        )
+        self.assertTrue(self.store.react("rawan2", "msg-react", "😂"))
+        self.assertTrue(self.store.react("rawan2", "msg-react", None))
+        history = self.store.history("rawan", "rawan2")
+        self.assertEqual(
+            {item["emoji"] for item in history[0]["reactions"]},
+            {"❤️"}
+        )
+        self.assertFalse(self.store.react("stranger", "msg-react", "👍"))
+
     def test_ack_from_wrong_recipient_does_not_acknowledge(self):
         self.store.save("rawan", "rawan2", "hello", "msg-3")
         self.assertFalse(self.store.acknowledge("rawan", "msg-3"))
