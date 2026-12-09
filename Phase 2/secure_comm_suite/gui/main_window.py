@@ -18,19 +18,19 @@ from file_vault import encrypt_file, decrypt_file
 # ---------------------------------------------------------
 
 C = {
-    "bg": "#EEF3F5",
+    "bg": "#F3F5F8",
     "surface": "#FFFFFF",
     "surface_alt": "#F8FAFC",
-    "sidebar": "#102A35",
-    "sidebar_hover": "#244653",
-    "sidebar_active": "#176F62",
+    "sidebar": "#172B35",
+    "sidebar_hover": "#29434C",
+    "sidebar_active": "#315D55",
     "nav_text": "#DCE7E8",
     "nav_muted": "#A7B9BE",
     "text": "#1D2D38",
     "muted": "#71808C",
     "border": "#E3E9ED",
-    "accent": "#168A78",
-    "accent_hover": "#117362",
+    "accent": "#287A69",
+    "accent_hover": "#206858",
     "accent_light": "#E7F3EF",
     "danger": "#B94B4B",
     "success": "#287A55",
@@ -48,11 +48,16 @@ class MainWindow(ttk.Frame):
         self.username = self.session.username
 
         self.configure(style="App.TFrame")
+        self.pack(fill="both", expand=True)
 
         self.pages = {}
         self.nav_buttons = {}
         self.active_page = None
-        self.activity_events = [("—", "Session", "SecureChat session started")]
+        from datetime import datetime
+        started_at = datetime.now().astimezone().strftime("%H:%M")
+        self.activity_events = [
+            (started_at, "Session", "SecureChat session started")
+        ]
 
         self._configure_styles()
         self._build_shell()
@@ -101,7 +106,7 @@ class MainWindow(ttk.Frame):
             "PageTitle.TLabel",
             background=C["bg"],
             foreground=C["text"],
-            font=("Segoe UI Semibold", 24)
+            font=("Segoe UI Semibold", 22)
         )
         style.configure(
             "PageSubtitle.TLabel",
@@ -173,12 +178,12 @@ class MainWindow(ttk.Frame):
     # -----------------------------------------------------
 
     def _build_shell(self):
-        self.sidebar = tk.Frame(self, bg=C["sidebar"], width=242)
+        self.sidebar = tk.Frame(self, bg=C["sidebar"], width=225)
         self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
 
         brand = tk.Frame(self.sidebar, bg=C["sidebar"])
-        brand.pack(fill="x", padx=22, pady=(29, 38))
+        brand.pack(fill="x", padx=20, pady=(25, 35))
 
         logo = tk.Label(
             brand, text="S", bg=C["accent"], fg="white",
@@ -253,8 +258,8 @@ class MainWindow(ttk.Frame):
             anchor="w",
             relief="flat",
             bd=0,
-            padx=20,
-            pady=13,
+            padx=18,
+            pady=12,
             bg=C["sidebar"],
             fg="#F0B5B5",
             activebackground="#49343A",
@@ -273,7 +278,7 @@ class MainWindow(ttk.Frame):
         self.topbar = tk.Frame(
             self.main_area, bg=C["surface"],
             highlightbackground=C["border"],
-            highlightthickness=1, height=68
+            highlightthickness=1, height=62
         )
         self.topbar.pack(fill="x")
         self.topbar.pack_propagate(False)
@@ -283,16 +288,16 @@ class MainWindow(ttk.Frame):
             bg=C["surface"], fg=C["muted"],
             font=("Segoe UI", 9)
         )
-        self.breadcrumb.pack(side="left", padx=30)
+        self.breadcrumb.pack(side="left", padx=26)
 
         tk.Label(
             self.topbar, text="●  SESSION ACTIVE",
             bg=C["surface"], fg=C["success"],
             font=("Segoe UI", 8, "bold")
-        ).pack(side="right", padx=28)
+        ).pack(side="right", padx=25)
 
         self.content = tk.Frame(self.main_area, bg=C["bg"])
-        self.content.pack(fill="both", expand=True, padx=32, pady=28)
+        self.content.pack(fill="both", expand=True, padx=28, pady=24)
 
     def _nav_item(self, page_id, symbol, label):
         button = tk.Button(
@@ -301,8 +306,8 @@ class MainWindow(ttk.Frame):
             anchor="w",
             relief="flat",
             bd=0,
-            padx=20,
-            pady=13,
+            padx=18,
+            pady=12,
             bg=C["sidebar"],
             fg=C["nav_text"],
             activebackground=C["sidebar_hover"],
@@ -311,94 +316,51 @@ class MainWindow(ttk.Frame):
             cursor="hand2",
             command=lambda: self.show_page(page_id)
         )
-        button.pack(fill="x", padx=11, pady=3)
-        button.bind(
-            "<Enter>",
-            lambda _event, b=button, pid=page_id: (
-                b.configure(bg=C["sidebar_hover"])
-                if self.active_page != pid else None
-            )
-        )
-        button.bind(
-            "<Leave>",
-            lambda _event, b=button, pid=page_id: (
-                b.configure(bg=C["sidebar"])
-                if self.active_page != pid else None
-            )
-        )
+        button.pack(fill="x", padx=10, pady=2)
         self.nav_buttons[page_id] = button
 
     def show_page(self, page_id):
-        """Raise the selected page in the content stack.
-
-        Pages are placed in the same content frame instead of repeatedly
-        switching geometry managers. This keeps every tab visible and avoids
-        pack/forget state issues when navigating between pages.
-        """
-        if page_id not in self.pages:
-            messagebox.showerror(
-                "Page unavailable",
-                f"The requested workspace page '{page_id}' was not created.",
-                parent=self.winfo_toplevel(),
-            )
+        if self.active_page == page_id:
             return
 
-        try:
-            for pid, button in self.nav_buttons.items():
-                button.configure(
-                    bg=C["sidebar_active"] if pid == page_id else C["sidebar"],
-                    fg="#FFFFFF" if pid == page_id else C["nav_text"],
-                )
-
-            page = self.pages[page_id]
-            # place() is used consistently for every page in this stack.
-            page.place(relx=0, rely=0, relwidth=1, relheight=1)
-            page.tkraise()
-            self.active_page = page_id
-
-            labels = {
-                "dashboard": "Overview",
-                "contacts": "Trusted contacts",
-                "chat": "Messages",
-                "keys": "Key manager",
-                "integrity": "Integrity checker",
-                "vault": "File vault",
-                "activity": "Security activity",
-            }
-            self.breadcrumb.configure(
-                text=f"Workspace  /  {labels[page_id]}"
+        for button in self.nav_buttons.values():
+            button.configure(
+                bg=C["sidebar"],
+                fg=C["nav_text"]
             )
 
-            if page_id == "dashboard":
-                self.refresh_dashboard()
-            elif page_id == "activity":
-                self.refresh_activity()
-            elif page_id == "contacts":
-                self.refresh_contacts()
-            elif page_id == "keys":
-                self.refresh_key_info()
+        self.nav_buttons[page_id].configure(
+            bg=C["sidebar_active"],
+            fg="#FFFFFF"
+        )
 
-        except Exception as exc:
-            # Never leave a silent empty workspace if a page fails to render.
-            for child in self.content.winfo_children():
-                child.place_forget()
-            error_page = tk.Frame(self.content, bg=C["surface"], padx=28, pady=24)
-            error_page.place(relx=0.02, rely=0.03, relwidth=0.96, relheight=0.94)
-            tk.Label(
-                error_page, text="This workspace page could not be displayed",
-                bg=C["surface"], fg=C["danger"],
-                font=("Segoe UI Semibold", 17), anchor="w"
-            ).pack(fill="x", pady=(0, 10))
-            tk.Label(
-                error_page, text=f"Page: {page_id}\n\n{type(exc).__name__}: {exc}",
-                bg=C["surface"], fg=C["text"], justify="left",
-                font=("Consolas", 10), wraplength=850, anchor="nw"
-            ).pack(fill="both", expand=True)
-            self.active_page = None
-            try:
-                self.update_idletasks()
-            except tk.TclError:
-                pass
+        for page in self.pages.values():
+            page.pack_forget()
+
+        self.pages[page_id].pack(fill="both", expand=True)
+        self.active_page = page_id
+
+        labels = {
+            "dashboard": "Overview",
+            "contacts": "Trusted contacts",
+            "chat": "Messages",
+            "keys": "Key manager",
+            "integrity": "Integrity checker",
+            "vault": "File vault",
+            "activity": "Security activity",
+        }
+        self.breadcrumb.configure(
+            text=f"Workspace  /  {labels[page_id]}"
+        )
+
+        if page_id == "dashboard":
+            self.refresh_dashboard()
+        elif page_id == "activity":
+            self.refresh_activity()
+        elif page_id == "contacts":
+            self.refresh_contacts()
+        elif page_id == "keys":
+            self.refresh_key_info()
 
     # -----------------------------------------------------
     # Reusable layout helpers
@@ -411,7 +373,7 @@ class MainWindow(ttk.Frame):
         tk.Label(
             page, text=title,
             bg=C["bg"], fg=C["text"],
-            font=("Segoe UI Semibold", 25)
+            font=("Segoe UI Semibold", 23)
         ).pack(anchor="w")
 
         tk.Label(
@@ -509,13 +471,13 @@ class MainWindow(ttk.Frame):
         for title, variable, subtitle in stat_items:
             card = tk.Frame(
                 stats, bg=C["surface"], highlightbackground=C["border"],
-                highlightthickness=1, padx=20, pady=18
+                highlightthickness=1, padx=17, pady=15
             )
             card.pack(side="left", fill="both", expand=True, padx=(0, 10))
             tk.Label(card, text=title, bg=C["surface"], fg=C["muted"],
                      font=("Segoe UI Semibold", 8)).pack(anchor="w")
             tk.Label(card, textvariable=variable, bg=C["surface"], fg=C["text"],
-                     font=("Segoe UI Semibold", 24)).pack(anchor="w", pady=(8, 2))
+                     font=("Segoe UI Semibold", 22)).pack(anchor="w", pady=(8, 2))
             tk.Label(card, text=subtitle, bg=C["surface"], fg=C["muted"],
                      font=("Segoe UI", 8)).pack(anchor="w")
 
@@ -1690,6 +1652,9 @@ class MainWindow(ttk.Frame):
 
         try:
             encrypt_file(source, target, password)
+            self._record_activity(
+                "File Vault", f"Encrypted file: {os.path.basename(source)}"
+            )
             self.vault_selected_label.configure(
                 text=(
                     f"ENCRYPTED FILE CREATED\\n"
@@ -1779,6 +1744,9 @@ class MainWindow(ttk.Frame):
 
         try:
             decrypt_file(source, target, password)
+            self._record_activity(
+                "File Vault", f"Decrypted file: {os.path.basename(source)}"
+            )
             restored_size = os.path.getsize(target)
             self.vault_result_label.configure(
                 text=(
@@ -1827,7 +1795,7 @@ class MainWindow(ttk.Frame):
         self.update()
 
     def logout(self):
-        """End the authenticated session and immediately return to login."""
+        """Close the local session and return to the login screen."""
         if not messagebox.askyesno(
             "Sign out", "Are you sure you want to log out?", parent=self
         ):
@@ -1839,8 +1807,7 @@ class MainWindow(ttk.Frame):
         except Exception as exc:
             error = exc
         finally:
-            # The app callback switches the visible frame immediately; it does
-            # not depend on the periodic logout-event poll.
+            # Switch screens immediately; do not wait for the session poller.
             if callable(self.on_logout):
                 self.on_logout()
 
