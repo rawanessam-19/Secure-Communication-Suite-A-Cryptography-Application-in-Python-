@@ -65,7 +65,7 @@ class LoginWindowTests(unittest.TestCase):
         self.assertIsInstance(win, LoginWindow)
 
         # registration with a rule violation shows the specific message
-        win.tabs.select(win.register_tab)
+        win._show_view("register")             # login window now uses views, not tabs
         win.reg_user_var.set("alice")
         win.reg_pass_var.set("short1")
         win.reg_confirm_var.set("short1")
@@ -80,7 +80,7 @@ class LoginWindowTests(unittest.TestCase):
         self.assertTrue(win.busy)                  # work runs in background
         self.wait_until(lambda: not win.busy)
         self.assertIn("Account 'alice' created", self.status())
-        self.assertEqual(win.tabs.select(), str(win.login_tab))
+        self.assertEqual(win.current_view, "login")
         self.assertEqual(win.login_user_var.get(), "alice")
         self.assertEqual(win.reg_pass_var.get(), "")     # cleared
 
@@ -101,7 +101,7 @@ class LoginWindowTests(unittest.TestCase):
         import gc
         gc.collect()
         self.root.update()
-        self.assertEqual(self.app.frame.fingerprint_entry.get(),
+        self.assertEqual(self.app.frame.fingerprint_var.get(),
                          self.controller.require_session().fingerprint)
         self.assertEqual(self.service.active_sessions("alice"), 1)
 

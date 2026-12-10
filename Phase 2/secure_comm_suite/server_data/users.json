@@ -1,5 +1,25 @@
 {
   "users": {
+    "mohammed1": {
+      "created_at": "2026-12-10T14:49:36+00:00",
+      "failed_attempts": 0,
+      "fingerprint": "2FF2:7A04:7658:4F49:128E:57F0:3C52:0AC8:3BCC:C604:8F4B:95E5:CD9D:8DA4:BFA7:CF6A",
+      "iterations": 600000,
+      "locked_until": null,
+      "password_hash": "qmkRfjpSbv9rodVFIWnDFVsReTfDkNGV1al/WsWJCMo=",
+      "public_key": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApwkUhBjG3KWTpd2qK0r2\ncn03jn4hmQzUfri9HYmd9Aj1N8+LT0QUftAFKAqwu5OEOzRC4P/T33hkKJfEUc+y\ngiwNuSgcnqIUxi97QH6umhe6hA4NhHCabxKwwtCKtwx004y5yITzj1boXsjDHZbA\n/SG8h5DCrypxYYSbkJGFrvtMcF9GrR7YlXM8rI/WEh9nGS8T0gozc/9IGXdX3Cte\nCeBbF+PoTDM7i/V/9WCmpWV2xs2ki56fChUNYt2SKUA92wHlsZr5c8JYcqJnyOVi\nGlAGaxME69HBA/PzIQN1xHNHInxjSWDYyufD+/4dhUNwzwtApiCAFYIN/8OE5ftE\nTQIDAQAB\n-----END PUBLIC KEY-----",
+      "salt": "sqkDaqNbD0zYYCZLGw+bbw=="
+    },
+    "mohammed2": {
+      "created_at": "2026-12-10T14:50:34+00:00",
+      "failed_attempts": 0,
+      "fingerprint": "55B8:D106:C3EA:1FE3:8B7C:5C5F:1001:D72C:D221:ADF8:D3C0:415F:5DA9:07D8:099C:0289",
+      "iterations": 600000,
+      "locked_until": null,
+      "password_hash": "iMBJXhakY7HPhg+Lqyz/SUxv1iTNSzluhKPDTIBJDEs=",
+      "public_key": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlOpan3u/Sm80y/a6ufhG\npSnxCuq2Q4nytRIO66epa1YDwdgIMkAALF3v8++1x1gdIehmqQsf/M/1t3SS8lmB\ndOpUvpUZC5v2cWQph41pW8TcAIyXKn51RYO00a7bVZYtcdhArbqXg0px3W2yFQnT\nvPc98WpfLR7OXuVfKqcrlpAHX1BSAvKXLUY7URlQSo+KyPYmdt3fJYgDH6sWz6Hd\nEUDJb851aB02zZEIixCulgISFOP3rvcLhQI5tkgnpEDjeqL6WetKcrAqi9RrHEWr\ny3Hv436pFVnsdc7jx0YDTRe1tvUX2ujE4+9W/gnzny6lAZvUftlU2f0Rqvw0N3F2\nCwIDAQAB\n-----END PUBLIC KEY-----",
+      "salt": "t1a61kgPynW3n9GbKR/Chw=="
+    },
     "rawan": {
       "created_at": "2026-12-09T14:48:35+00:00",
       "failed_attempts": 0,

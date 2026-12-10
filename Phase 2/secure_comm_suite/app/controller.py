@@ -10,6 +10,7 @@ from key_manager import SessionKeyManager, get_contact_fingerprint
 from crypto.hashing import fingerprint
 from crypto.public_key import import_public
 from message_signing import sign_chat_message, verify_chat_message
+from message_service import MessageService, get_trusted_public_key
 
 
 REASON_LOGOUT = "logout"
@@ -25,6 +26,7 @@ class SessionController:
         self.auth_client = auth_client
         self.session = None
         self.session_keys = None
+        self.message_service = None
 
         self._listeners = []
         self._lock = threading.RLock()
@@ -103,8 +105,24 @@ class SessionController:
         with self._lock:
             self.session = session
             self.session_keys = session_keys
+            self.message_service = None     # created on first use
 
         return session
+
+    def _messages(self):
+        """Return the end-to-end MessageService for the current session."""
+        session = self.require_session()
+        with self._lock:
+            if self.message_service is None:
+                self.message_service = MessageService(
+                    session.username, session.private_key, self.session_keys
+                )
+            return self.message_service
+
+    def open_message(self, item):
+        """Decrypt a received or stored message for display. Call it after
+        verify_message(), which checks the signature on the ciphertext."""
+        return self._messages().decrypt_item(item, self.username)
 
     def send_message(self, recipient, message, reply_to=None):
         """Submit a message through the authenticated transport."""
@@ -149,14 +167,23 @@ class SessionController:
             .replace("+00:00", "Z")
         )
 
+        # End-to-end encryption: only a pinned, matching recipient key is used.
+        recipient_key = get_trusted_public_key(
+            session.username, recipient, transport, self.auth_client.client_dir
+        )
+        encrypted_text = self._messages().encrypt_text(
+            recipient, message, message_id, recipient_key, reply_to
+        )
+
+        # Encrypt-then-sign: the signature covers the ciphertext the server stores.
         signature_data = sign_chat_message(
-            session.username, recipient, message_id, message,
+            session.username, recipient, message_id, encrypted_text,
             session.private_key, reply_to
         )
         reply = transport.request({
             "type": "CHAT",
             "to": recipient,
-            "text": message,
+            "text": encrypted_text,
             "message_id": message_id,
             "reply_to": reply_to,
             **signature_data,
@@ -185,10 +212,11 @@ class SessionController:
             "recipient": recipient,
             "body": message,
             "reply_to": reply_to,
+            "encryption_status": "End-to-end encrypted",
             "verification_status": (
                 "Verified" if verify_chat_message({
                     "sender": session.username, "recipient": recipient,
-                    "message_id": message_id, "body": message,
+                    "message_id": message_id, "body": encrypted_text,
                     "reply_to": reply_to, **signature_data
                 }, session.private_key.publickey()) else "Verification failed"
             ),
@@ -331,9 +359,11 @@ class SessionController:
                 "The server returned invalid conversation history."
             )
 
+        opened = []
         for item in messages:
             item["verification_status"] = self.verify_message(item)
-        return messages
+            opened.append(self.open_message(item))
+        return opened
 
     def logout(self):
         with self._lock:
@@ -346,10 +376,14 @@ class SessionController:
 
             keys = self.session_keys
             self.session_keys = None
+            messages = self.message_service
+            self.message_service = None
 
         # Destroy in-memory conversation keys.
         if keys is not None:
             keys.destroy_session_keys()
+        if messages is not None:
+            messages.destroy()
 
         try:
             self.auth_client.logout(session)
@@ -372,9 +406,13 @@ class SessionController:
 
             keys = self.session_keys
             self.session_keys = None
+            messages = self.message_service
+            self.message_service = None
 
         if keys is not None:
             keys.destroy_session_keys()
+        if messages is not None:
+            messages.destroy()
 
         transport = self.auth_client.transport
 

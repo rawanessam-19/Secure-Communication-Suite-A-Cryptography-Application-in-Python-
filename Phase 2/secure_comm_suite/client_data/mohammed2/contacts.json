@@ -1,0 +1,10 @@
+{
+  "contacts": {
+    "mohammed1": {
+      "fingerprint": "2FF2:7A04:7658:4F49:128E:57F0:3C52:0AC8:3BCC:C604:8F4B:95E5:CD9D:8DA4:BFA7:CF6A",
+      "first_seen": "2026-12-10T14:52:25Z",
+      "verified_in_person": false
+    }
+  },
+  "version": 1
+}

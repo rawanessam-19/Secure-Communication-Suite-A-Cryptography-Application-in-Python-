@@ -951,6 +951,14 @@ class MainWindow(ttk.Frame):
                 bubble, text=f"🔏  {verification}", bg=bubble_bg,
                 fg=verify_color, font=("Segoe UI Semibold", 8), anchor="w"
             ).pack(fill="x", pady=(4, 0))
+            encryption = item.get("encryption_status")
+            if encryption:
+                tk.Label(
+                    bubble, text=f"🔒  {encryption}", bg=bubble_bg,
+                    fg=(C["success"] if encryption == "End-to-end encrypted"
+                        else C["warning"]),
+                    font=("Segoe UI Semibold", 8), anchor="w"
+                ).pack(fill="x")
         else:
             tk.Label(
                 bubble, text="Message deleted", bg=bubble_bg,
@@ -1146,6 +1154,7 @@ class MainWindow(ttk.Frame):
                     packet["recipient"] = self.username
                     packet["body"] = packet.get("text", "")
                     packet["verification_status"] = self.controller.verify_message(packet)
+                    packet = self.controller.open_message(packet)   # decrypt (E2E)
                     self._render_chat_message(packet)
                     if message_id:
                         self.controller.acknowledge_message(message_id)
@@ -1251,6 +1260,7 @@ class MainWindow(ttk.Frame):
                 "signature": result.get("signature"),
                 "signature_algorithm": result.get("signature_algorithm"),
                 "verification_status": result.get("verification_status", "Unverified"),
+                "encryption_status": result.get("encryption_status", ""),
             }
             self._render_chat_message(local_item)
             self.chat_message.set("")
