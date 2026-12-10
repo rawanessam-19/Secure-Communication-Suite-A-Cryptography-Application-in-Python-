@@ -21,6 +21,7 @@ from network_client import (NetworkClient, encode_frame, recv_frame,
                             send_frame)
 from network_server import RelayServer
 from message_signing import sign_chat_message
+from message_store import MessageStore
 
 PASSWORD = "Alice#Pass2026"
 BOB_PASSWORD = "Bob#Pass2026x"
@@ -56,9 +57,16 @@ class ServerTestCase(unittest.TestCase):
             os.path.join(self.dir, "server_data", "users.json"),
             max_failed_attempts=2)
         self.log = []
+        # Each test gets its own mailbox database. The production default is
+        # intentionally persistent, but sharing it here leaks old messages
+        # and message IDs across test runs.
+        test_message_store = MessageStore(
+            os.path.join(self.dir, "server_data", "messages.sqlite3")
+        )
         self.server = RelayServer(self.service, "127.0.0.1", 0,
                                   max_clients=self.max_clients,
-                                  logger=self.log.append).start()
+                                  logger=self.log.append,
+                                  message_store=test_message_store).start()
         self.addCleanup(self.server.stop)
         self.client_dir = os.path.join(self.dir, "client_data")
 

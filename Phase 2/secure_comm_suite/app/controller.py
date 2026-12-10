@@ -197,6 +197,8 @@ class SessionController:
     def verify_message(self, item):
         """Verify a message only against the sender's locally trusted key pin."""
         session = self.require_session()
+        if item.get("deleted_at"):
+            return "Deleted message"
         sender = item.get("sender") or item.get("from")
         if not isinstance(sender, str) or not sender:
             return "Unverified — sender missing"
@@ -272,6 +274,26 @@ class SessionController:
             )
         if reply.get("type") != "REACTION_UPDATED":
             raise RuntimeError("The server did not confirm the reaction.")
+        return True
+
+    def delete_message(self, message_id, scope="me"):
+        """Delete a message for the current user or for both participants."""
+        self.require_session()
+        if not isinstance(message_id, str) or not message_id.strip():
+            raise ValueError("A valid message ID is required.")
+        kind = "DELETE_FOR_EVERYONE" if scope == "everyone" else "DELETE_FOR_ME"
+        if scope not in ("me", "everyone"):
+            raise ValueError("Invalid deletion scope.")
+        reply = self.auth_client.transport.request({
+            "type": kind, "message_id": message_id
+        })
+        if not isinstance(reply, dict) or reply.get("type") == "ERROR":
+            raise RuntimeError(
+                reply.get("message", "Could not delete the message.")
+                if isinstance(reply, dict) else "Invalid server response."
+            )
+        if reply.get("type") != "MESSAGE_DELETED":
+            raise RuntimeError("The server did not confirm message deletion.")
         return True
 
     def get_conversation_history(self, username):

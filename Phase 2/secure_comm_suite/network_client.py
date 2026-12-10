@@ -190,7 +190,8 @@ REQUEST_TIMEOUT = 30           # seconds to wait for a reply
 # Server -> client messages that answer a request (SDD Table 13 and
 # auth/auth_requests.py). ERROR is a reply only while a request is waiting.
 REPLY_TYPES = frozenset({"AUTH_OK", "AUTH_FAIL", "REGISTER_OK", "LOGOUT_OK",
-                         "PUBKEY", "HISTORY", "CHAT_ACCEPTED", "REACTION_UPDATED", "ERROR"})
+                         "PUBKEY", "HISTORY", "CHAT_ACCEPTED", "REACTION_UPDATED",
+                         "MESSAGE_DELETED", "ERROR"})
 
 
 class _Disconnected:

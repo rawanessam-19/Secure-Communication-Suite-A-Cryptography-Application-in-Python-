@@ -58,9 +58,34 @@ class MessageStore:
             )}
             if "reply_to" not in columns:
                 db.execute("ALTER TABLE messages ADD COLUMN reply_to TEXT")
-            for column in ("message_hash", "signature", "signature_algorithm"):
+            # sender_key/recipient_key are normalized lookup columns derived
+            # from the authoritative display-name fields. Repair stale values
+            # in databases created by older builds before authorization checks.
+            # Python casefold is used (rather than SQLite lower()) so the
+            # normalization matches the rest of the application.
+            for identity_row in db.execute(
+                    "SELECT message_id, sender, recipient, sender_key, recipient_key "
+                    "FROM messages").fetchall():
+                sender_key = identity_row["sender"].casefold()
+                recipient_key = identity_row["recipient"].casefold()
+                if (identity_row["sender_key"] != sender_key or
+                        identity_row["recipient_key"] != recipient_key):
+                    db.execute(
+                        "UPDATE messages SET sender_key=?, recipient_key=? "
+                        "WHERE message_id=?",
+                        (sender_key, recipient_key, identity_row["message_id"])
+                    )
+            for column in ("message_hash", "signature", "signature_algorithm",
+                           "deleted_at", "deleted_by"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE messages ADD COLUMN {column} TEXT")
+            db.execute("""CREATE TABLE IF NOT EXISTS message_hidden (
+                message_id TEXT NOT NULL,
+                username_key TEXT NOT NULL,
+                hidden_at TEXT NOT NULL,
+                PRIMARY KEY (message_id, username_key),
+                FOREIGN KEY(message_id) REFERENCES messages(message_id)
+            )""")
             db.execute("""CREATE TABLE IF NOT EXISTS message_reactions (
                 message_id TEXT NOT NULL,
                 username TEXT NOT NULL,
@@ -96,10 +121,11 @@ class MessageStore:
     def pending(self, recipient, limit=500):
         with self._connection() as db:
             rows = db.execute("""SELECT message_id, sender, recipient, body, sent_at, reply_to,
-                       message_hash, signature, signature_algorithm
+                       message_hash, signature, signature_algorithm, deleted_at, deleted_by
                 FROM messages WHERE recipient_key=? AND delivered_at IS NULL
+                  AND message_id NOT IN (SELECT message_id FROM message_hidden WHERE username_key=?)
                 ORDER BY sent_at, message_id LIMIT ?""",
-                (recipient.casefold(), int(limit))).fetchall()
+                (recipient.casefold(), recipient.casefold(), int(limit))).fetchall()
         return [dict(row) for row in rows]
 
     def acknowledge(self, recipient, message_id):
@@ -113,12 +139,13 @@ class MessageStore:
         u, p = username.casefold(), peer.casefold()
         with self._connection() as db:
             rows = db.execute("""SELECT message_id, sender, recipient, body, sent_at, reply_to,
-                       message_hash, signature, signature_algorithm
+                       message_hash, signature, signature_algorithm, deleted_at, deleted_by
                 FROM messages
-                WHERE (sender_key=? AND recipient_key=?)
-                   OR (sender_key=? AND recipient_key=?)
+                WHERE ((sender_key=? AND recipient_key=?)
+                   OR (sender_key=? AND recipient_key=?))
+                  AND message_id NOT IN (SELECT message_id FROM message_hidden WHERE username_key=?)
                 ORDER BY sent_at, message_id LIMIT ?""",
-                (u, p, p, u, int(limit))).fetchall()
+                (u, p, p, u, u, int(limit))).fetchall()
             result = [dict(row) for row in rows]
             for item in result:
                 reactions = db.execute("""SELECT username, emoji FROM message_reactions
@@ -126,6 +153,38 @@ class MessageStore:
                     (item["message_id"],)).fetchall()
                 item["reactions"] = [dict(r) for r in reactions]
         return result
+
+    def delete_for_me(self, username, message_id):
+        """Hide a message from one participant without affecting the peer."""
+        with self._connection() as db:
+            row = db.execute(
+                "SELECT sender_key, recipient_key FROM messages WHERE message_id=?",
+                (message_id,)
+            ).fetchone()
+            if row is None or username.casefold() not in (
+                row["sender_key"], row["recipient_key"]
+            ):
+                return False
+            db.execute("""INSERT OR IGNORE INTO message_hidden
+                (message_id, username_key, hidden_at) VALUES (?, ?, ?)""",
+                (message_id, username.casefold(), self._now()))
+        return True
+
+    def delete_for_everyone(self, username, message_id):
+        """Tombstone a message. Only its original sender may delete for everyone."""
+        with self._connection() as db:
+            row = db.execute(
+                "SELECT sender_key, recipient_key, deleted_at FROM messages WHERE message_id=?",
+                (message_id,)
+            ).fetchone()
+            if row is None or row["sender_key"] != username.casefold() or row["deleted_at"]:
+                return False
+            db.execute("""UPDATE messages SET body=?, deleted_at=?, deleted_by=?,
+                message_hash=NULL, signature=NULL, signature_algorithm=NULL
+                WHERE message_id=?""",
+                ("This message was deleted", self._now(), username.casefold(), message_id))
+            db.execute("DELETE FROM message_reactions WHERE message_id=?", (message_id,))
+        return True
 
     def participants(self, message_id):
         with self._connection() as db:

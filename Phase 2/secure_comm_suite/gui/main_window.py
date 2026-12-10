@@ -941,14 +941,21 @@ class MainWindow(ttk.Frame):
             header, text=self._format_message_time(item.get("sent_at")),
             bg=bubble_bg, fg="#8492A0", font=("Segoe UI", 8)
         ).pack(side="right")
-        verification = item.get("verification_status", "Unverified — legacy message")
-        verify_color = (C["success"] if verification == "Verified" else
-                        C["danger"] if verification.startswith("Verification failed") else
-                        C["warning"])
-        tk.Label(
-            bubble, text=f"🔏  {verification}", bg=bubble_bg,
-            fg=verify_color, font=("Segoe UI Semibold", 8), anchor="w"
-        ).pack(fill="x", pady=(4, 0))
+        is_deleted = bool(item.get("deleted_at"))
+        if not is_deleted:
+            verification = item.get("verification_status", "Unverified — legacy message")
+            verify_color = (C["success"] if verification == "Verified" else
+                            C["danger"] if verification.startswith("Verification failed") else
+                            C["warning"])
+            tk.Label(
+                bubble, text=f"🔏  {verification}", bg=bubble_bg,
+                fg=verify_color, font=("Segoe UI Semibold", 8), anchor="w"
+            ).pack(fill="x", pady=(4, 0))
+        else:
+            tk.Label(
+                bubble, text="Message deleted", bg=bubble_bg,
+                fg="#8492A0", font=("Segoe UI", 8, "italic"), anchor="w"
+            ).pack(fill="x", pady=(4, 0))
 
         reply_to = item.get("reply_to")
         if reply_to:
@@ -980,6 +987,14 @@ class MainWindow(ttk.Frame):
             font=("Segoe UI", 10), padx=0, pady=9
         )
         body_label.pack(fill="x", anchor="w")
+
+        # Deleted messages are immutable tombstones: no reply, reaction,
+        # verification badge, or further delete actions are offered.
+        if is_deleted:
+            if append:
+                self.chat_canvas.update_idletasks()
+                self.chat_canvas.yview_moveto(1.0)
+            return
 
         # Reactions are small count chips, visually separated from the message.
         reactions = item.get("reactions") or []
@@ -1033,6 +1048,15 @@ class MainWindow(ttk.Frame):
             actions, "Remove reaction",
             lambda mid=message_id: self.react_to_message(mid, None)
         )
+        action_button(
+            actions, "Delete for me",
+            lambda mid=message_id: self.delete_chat_message(mid, "me")
+        )
+        if own_message:
+            action_button(
+                actions, "Delete for everyone",
+                lambda mid=message_id: self.delete_chat_message(mid, "everyone")
+            )
 
         # Recalculate natural geometry after all children are packed. Keep
         # text wrapping responsive to the available conversation width.
@@ -1129,13 +1153,17 @@ class MainWindow(ttk.Frame):
                         text=f"Message received from {packet.get('from', 'Unknown')}.",
                         fg=C["success"]
                     )
-                elif kind == "REACTION_UPDATE":
+                elif kind in ("REACTION_UPDATE", "MESSAGE_DELETED"):
                     current_peer = self.chat_recipient.get().strip()
                     if current_peer:
+                        # Reload from the authoritative server history so a
+                        # delete-for-everyone tombstone appears immediately.
                         self.load_chat_history()
                     else:
                         self.chat_status.configure(
-                            text="A contact updated a message reaction. Load the conversation to view it.",
+                            text=("A contact deleted a message. Load the conversation to view the update."
+                                  if kind == "MESSAGE_DELETED" else
+                                  "A contact updated a message reaction. Load the conversation to view it."),
                             fg=C["accent"]
                         )
                 elif kind == "ERROR":
@@ -1165,6 +1193,23 @@ class MainWindow(ttk.Frame):
             return parsed.astimezone().strftime("%Y-%m-%d %H:%M")
         except ValueError:
             return value
+
+    def delete_chat_message(self, message_id, scope):
+        label = "for everyone" if scope == "everyone" else "for you"
+        if not messagebox.askyesno(
+            "Delete message", f"Are you sure you want to delete this message {label}?"
+        ):
+            return
+        try:
+            self.controller.delete_message(message_id, scope)
+            self.load_chat_history()
+            self.chat_status.configure(
+                text="Message deleted.", fg=C["success"]
+            )
+        except Exception as exc:
+            self.chat_status.configure(
+                text=f"Could not delete message: {exc}", fg=C["danger"]
+            )
 
     def load_chat_history(self):
         recipient = self.chat_recipient.get().strip()

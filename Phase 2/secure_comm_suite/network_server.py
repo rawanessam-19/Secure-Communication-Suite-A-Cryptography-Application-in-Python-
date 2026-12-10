@@ -261,6 +261,40 @@ class ClientHandler(threading.Thread):
                     })
             return {"type": "REACTION_UPDATED", "message_id": message_id}
 
+        if kind in ("DELETE_FOR_ME", "DELETE_FOR_EVERYONE"):
+            try:
+                username = self.server.auth_service.validate_token(
+                    message.get("token"), self.connection_id
+                )
+            except Exception:
+                return _error("unauthorized", "Please log in again.")
+            message_id = message.get("message_id")
+            if not isinstance(message_id, str) or not message_id.strip() or len(message_id) > 64:
+                return _error("bad_request", "Invalid message ID.")
+            if kind == "DELETE_FOR_ME":
+                ok = self.server.message_store.delete_for_me(username, message_id)
+                if not ok:
+                    return _error("not_found", "Message not found in your conversation.")
+                return {"type": "MESSAGE_DELETED", "message_id": message_id,
+                        "scope": "me"}
+            ok = self.server.message_store.delete_for_everyone(username, message_id)
+            if not ok:
+                return _error("forbidden", "Only the original sender can delete this message for everyone.")
+            participants = self.server.message_store.participants(message_id)
+            # The requester receives the normal request/reply frame below.
+            # Push the tombstone only to the other participant; otherwise the
+            # requester can consume the push as the reply and leave the actual
+            # reply queued for the next request.
+            for participant in participants:
+                if participant == username:
+                    continue
+                target = self.server.get_online(participant)
+                if target is not None:
+                    target.send({"type": "MESSAGE_DELETED",
+                                 "message_id": message_id, "scope": "everyone"})
+            return {"type": "MESSAGE_DELETED", "message_id": message_id,
+                    "scope": "everyone"}
+
         if kind == "GET_HISTORY":
             try:
                 username = self.server.auth_service.validate_token(
