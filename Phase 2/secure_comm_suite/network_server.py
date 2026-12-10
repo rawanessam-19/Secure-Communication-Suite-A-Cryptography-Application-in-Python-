@@ -149,6 +149,25 @@ class ClientHandler(threading.Thread):
                 self.server.unregister_online(self)
             return reply
 
+        if kind == "GET_PUBKEY":
+            try:
+                requester = self.server.auth_service.validate_token(
+                    message.get("token"), self.connection_id
+                )
+            except Exception:
+                return _error("unauthorized", "Please log in again.")
+            username = message.get("username")
+            if not isinstance(username, str) or not username.strip():
+                return _error("bad_request", "A username is required.")
+            pem = self.server.auth_service.get_public_key(username)
+            if not pem:
+                return _error("unknown_user", "That user does not exist.")
+            from crypto.hashing import fingerprint
+            from crypto.public_key import import_public
+            public_key = import_public(pem)
+            return {"type": "PUBKEY", "username": username,
+                    "public_key": pem, "fingerprint": fingerprint(public_key)}
+
         if kind == "CHAT":
             try:
                 sender = self.server.auth_service.validate_token(
@@ -161,6 +180,14 @@ class ClientHandler(threading.Thread):
             body = message.get("text")
             message_id = message.get("message_id")
             reply_to = message.get("reply_to")
+            message_hash = message.get("message_hash")
+            signature = message.get("signature")
+            signature_algorithm = message.get("signature_algorithm")
+            if not all(isinstance(v, str) and v for v in
+                       (message_hash, signature, signature_algorithm)):
+                return _error("bad_request", "A signed message is required.")
+            if len(message_hash) != 64 or len(signature) > 2048 or signature_algorithm != "RSA-PSS-SHA256":
+                return _error("bad_request", "Invalid message signature metadata.")
             if reply_to is not None and (
                     not isinstance(reply_to, str) or len(reply_to) > 64):
                 return _error("bad_request", "Invalid reply target.")
@@ -180,7 +207,8 @@ class ClientHandler(threading.Thread):
             if not self.server.message_store.can_reply(sender, recipient, reply_to):
                 return _error("bad_request", "The message you are replying to was not found.")
             saved = self.server.message_store.save(
-                sender, recipient, body, message_id, reply_to
+                sender, recipient, body, message_id, reply_to,
+                message_hash, signature, signature_algorithm
             )
             # Online delivery is an optimization. The durable mailbox remains
             # pending until the recipient explicitly acknowledges the message.
@@ -318,6 +346,9 @@ class RelayServer:
                 "text": item["body"],
                 "sent_at": item["sent_at"],
                 "reply_to": item.get("reply_to"),
+                "message_hash": item.get("message_hash"),
+                "signature": item.get("signature"),
+                "signature_algorithm": item.get("signature_algorithm"),
             }
             if not handler.send(packet):
                 self.unregister_online(handler)

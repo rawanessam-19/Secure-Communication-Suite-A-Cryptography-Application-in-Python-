@@ -58,6 +58,9 @@ class MessageStore:
             )}
             if "reply_to" not in columns:
                 db.execute("ALTER TABLE messages ADD COLUMN reply_to TEXT")
+            for column in ("message_hash", "signature", "signature_algorithm"):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE messages ADD COLUMN {column} TEXT")
             db.execute("""CREATE TABLE IF NOT EXISTS message_reactions (
                 message_id TEXT NOT NULL,
                 username TEXT NOT NULL,
@@ -71,24 +74,29 @@ class MessageStore:
     def _now():
         return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
-    def save(self, sender, recipient, body, client_message_id=None, reply_to=None):
+    def save(self, sender, recipient, body, client_message_id=None, reply_to=None,
+             message_hash=None, signature=None, signature_algorithm=None):
         message_id = str(client_message_id or uuid.uuid4())
         sent_at = self._now()
         with self._connection() as db:
             # Idempotency: a retried client packet cannot create a second row.
             db.execute("""INSERT OR IGNORE INTO messages
                 (message_id, sender, recipient, sender_key, recipient_key,
-                 body, sent_at, delivered_at, reply_to)
-                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)""",
+                 body, sent_at, delivered_at, reply_to, message_hash, signature,
+                 signature_algorithm)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)""",
                 (message_id, sender, recipient, sender.casefold(),
-                 recipient.casefold(), body, sent_at, reply_to))
-            row = db.execute("SELECT message_id, sender, recipient, body, sent_at, reply_to "
+                 recipient.casefold(), body, sent_at, reply_to, message_hash,
+                 signature, signature_algorithm))
+            row = db.execute("SELECT message_id, sender, recipient, body, sent_at, reply_to, "
+                             "message_hash, signature, signature_algorithm "
                              "FROM messages WHERE message_id=?", (message_id,)).fetchone()
         return dict(row)
 
     def pending(self, recipient, limit=500):
         with self._connection() as db:
-            rows = db.execute("""SELECT message_id, sender, recipient, body, sent_at, reply_to
+            rows = db.execute("""SELECT message_id, sender, recipient, body, sent_at, reply_to,
+                       message_hash, signature, signature_algorithm
                 FROM messages WHERE recipient_key=? AND delivered_at IS NULL
                 ORDER BY sent_at, message_id LIMIT ?""",
                 (recipient.casefold(), int(limit))).fetchall()
@@ -104,7 +112,8 @@ class MessageStore:
     def history(self, username, peer, limit=500):
         u, p = username.casefold(), peer.casefold()
         with self._connection() as db:
-            rows = db.execute("""SELECT message_id, sender, recipient, body, sent_at, reply_to
+            rows = db.execute("""SELECT message_id, sender, recipient, body, sent_at, reply_to,
+                       message_hash, signature, signature_algorithm
                 FROM messages
                 WHERE (sender_key=? AND recipient_key=?)
                    OR (sender_key=? AND recipient_key=?)

@@ -20,6 +20,7 @@ from auth.auth_client import AccountLockedError, AuthClient, AuthClientError
 from network_client import (NetworkClient, encode_frame, recv_frame,
                             send_frame)
 from network_server import RelayServer
+from message_signing import sign_chat_message
 
 PASSWORD = "Alice#Pass2026"
 BOB_PASSWORD = "Bob#Pass2026x"
@@ -33,6 +34,17 @@ def wait_until(condition, timeout=3.0):
         time.sleep(0.02)
     return condition()
 
+
+
+
+def signed_chat(session, sender, recipient, body, message_id, reply_to=None):
+    return {
+        "type": "CHAT", "to": recipient, "text": body,
+        "message_id": message_id, "reply_to": reply_to,
+        "token": session.token,
+        **sign_chat_message(sender, recipient, message_id, body,
+                            session.private_key, reply_to),
+    }
 
 class ServerTestCase(unittest.TestCase):
     max_clients = 50
@@ -215,6 +227,21 @@ class ServerLifecycleTests(ServerTestCase):
 
 
 class ChatReplyAndReactionTests(ServerTestCase):
+    def test_authenticated_public_key_lookup(self):
+        alice = self.auth_client()
+        alice.register("alice", PASSWORD, PASSWORD)
+        alice_session = alice.login("alice", PASSWORD)
+        bob = AuthClient(self.connect(), os.path.join(self.dir, "bob_client"))
+        bob.register("bob", BOB_PASSWORD, BOB_PASSWORD)
+        bob.login("bob", BOB_PASSWORD)
+
+        reply = alice.transport.request({"type": "GET_PUBKEY", "username": "bob",
+                                         "token": alice.login("alice", PASSWORD).token})
+        self.assertEqual(reply["type"], "PUBKEY")
+        self.assertEqual(reply["username"], "bob")
+        self.assertTrue(reply["public_key"].startswith("-----BEGIN PUBLIC KEY-----"))
+        self.assertEqual(len(reply["fingerprint"].replace(":", "")), 64)
+
     def test_replies_and_reactions_work_over_tcp_and_persist(self):
         alice = self.auth_client()
         alice.register("alice", PASSWORD, PASSWORD)
@@ -225,17 +252,14 @@ class ChatReplyAndReactionTests(ServerTestCase):
         bob.register("bob", BOB_PASSWORD, BOB_PASSWORD)
         bob_session = bob.login("bob", BOB_PASSWORD)
 
-        original = alice.transport.request({
-            "type": "CHAT", "to": "bob", "text": "Original message",
-            "message_id": "original-message", "token": alice_session.token
-        })
+        original = alice.transport.request(signed_chat(
+            alice_session, "alice", "bob", "Original message",
+            "original-message"))
         self.assertEqual(original["type"], "CHAT_ACCEPTED")
 
-        reply = bob.transport.request({
-            "type": "CHAT", "to": "alice", "text": "This is a reply",
-            "message_id": "reply-message", "reply_to": "original-message",
-            "token": bob_session.token
-        })
+        reply = bob.transport.request(signed_chat(
+            bob_session, "bob", "alice", "This is a reply",
+            "reply-message", "original-message"))
         self.assertEqual(reply["type"], "CHAT_ACCEPTED")
 
         reaction = bob.transport.request({
@@ -263,15 +287,12 @@ class ChatReplyAndReactionTests(ServerTestCase):
         charlie.register("charlie", "Charlie#Pass2026", "Charlie#Pass2026")
         charlie_session = charlie.login("charlie", "Charlie#Pass2026")
 
-        charlie.transport.request({
-            "type": "CHAT", "to": "bob", "text": "Not in Alice conversation",
-            "message_id": "charlie-message", "token": charlie_session.token
-        })
-        rejected = alice.transport.request({
-            "type": "CHAT", "to": "bob", "text": "Invalid reply",
-            "message_id": "bad-reply", "reply_to": "charlie-message",
-            "token": alice_session.token
-        })
+        charlie.transport.request(signed_chat(
+            charlie_session, "charlie", "bob", "Not in Alice conversation",
+            "charlie-message"))
+        rejected = alice.transport.request(signed_chat(
+            alice_session, "alice", "bob", "Invalid reply",
+            "bad-reply", "charlie-message"))
         self.assertEqual(rejected["type"], "ERROR")
         self.assertEqual(rejected["code"], "bad_request")
 

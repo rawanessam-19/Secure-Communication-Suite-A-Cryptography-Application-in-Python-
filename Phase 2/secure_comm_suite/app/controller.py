@@ -6,7 +6,10 @@ import uuid
 from datetime import datetime, timezone
 
 from auth.auth_client import AuthClient
-from key_manager import SessionKeyManager
+from key_manager import SessionKeyManager, get_contact_fingerprint
+from crypto.hashing import fingerprint
+from crypto.public_key import import_public
+from message_signing import sign_chat_message, verify_chat_message
 
 
 REASON_LOGOUT = "logout"
@@ -146,12 +149,17 @@ class SessionController:
             .replace("+00:00", "Z")
         )
 
+        signature_data = sign_chat_message(
+            session.username, recipient, message_id, message,
+            session.private_key, reply_to
+        )
         reply = transport.request({
             "type": "CHAT",
             "to": recipient,
             "text": message,
             "message_id": message_id,
             "reply_to": reply_to,
+            **signature_data,
         })
 
         if not isinstance(reply, dict):
@@ -172,7 +180,56 @@ class SessionController:
         return {
             "message_id": reply.get("message_id", message_id),
             "sent_at": reply.get("sent_at", sent_at),
+            **signature_data,
+            "sender": session.username,
+            "recipient": recipient,
+            "body": message,
+            "reply_to": reply_to,
+            "verification_status": (
+                "Verified" if verify_chat_message({
+                    "sender": session.username, "recipient": recipient,
+                    "message_id": message_id, "body": message,
+                    "reply_to": reply_to, **signature_data
+                }, session.private_key.publickey()) else "Verification failed"
+            ),
         }
+
+    def verify_message(self, item):
+        """Verify a message only against the sender's locally trusted key pin."""
+        session = self.require_session()
+        sender = item.get("sender") or item.get("from")
+        if not isinstance(sender, str) or not sender:
+            return "Unverified — sender missing"
+        if not item.get("signature") or not item.get("message_hash"):
+            return "Unverified — legacy message"
+        try:
+            if sender.casefold() == session.username.casefold():
+                public_key = session.private_key.publickey()
+            else:
+                pinned = get_contact_fingerprint(
+                    session.username, sender, self.auth_client.client_dir
+                )
+                if not pinned:
+                    return "Unverified — contact not trusted"
+                transport = self.auth_client.transport
+                if callable(getattr(transport, "get_public_key", None)):
+                    record = transport.get_public_key(sender)
+                else:
+                    record = transport.request({"type": "GET_PUBKEY", "username": sender})
+                if not isinstance(record, dict) or record.get("type") == "ERROR":
+                    return "Unverified — public key unavailable"
+                pem = record.get("public_key")
+                public_key = import_public(pem.encode("ascii") if isinstance(pem, str) else pem)
+                if fingerprint(public_key).replace(":", "").upper() != pinned.replace(":", "").replace(" ", "").upper():
+                    return "Verification failed — trusted key mismatch"
+            normalized = dict(item)
+            normalized["sender"] = sender
+            normalized["recipient"] = item.get("recipient") or item.get("to") or session.username
+            normalized["body"] = item.get("body", item.get("text", ""))
+            return ("Verified" if verify_chat_message(normalized, public_key)
+                    else "Verification failed")
+        except Exception:
+            return "Verification failed"
 
     def acknowledge_message(self, message_id):
         """Acknowledge a message after it is placed in the chat UI."""
@@ -252,6 +309,8 @@ class SessionController:
                 "The server returned invalid conversation history."
             )
 
+        for item in messages:
+            item["verification_status"] = self.verify_message(item)
         return messages
 
     def logout(self):

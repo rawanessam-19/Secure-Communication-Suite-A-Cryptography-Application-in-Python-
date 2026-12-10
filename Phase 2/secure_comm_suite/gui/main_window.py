@@ -941,6 +941,14 @@ class MainWindow(ttk.Frame):
             header, text=self._format_message_time(item.get("sent_at")),
             bg=bubble_bg, fg="#8492A0", font=("Segoe UI", 8)
         ).pack(side="right")
+        verification = item.get("verification_status", "Unverified — legacy message")
+        verify_color = (C["success"] if verification == "Verified" else
+                        C["danger"] if verification.startswith("Verification failed") else
+                        C["warning"])
+        tk.Label(
+            bubble, text=f"🔏  {verification}", bg=bubble_bg,
+            fg=verify_color, font=("Segoe UI Semibold", 8), anchor="w"
+        ).pack(fill="x", pady=(4, 0))
 
         reply_to = item.get("reply_to")
         if reply_to:
@@ -1110,6 +1118,10 @@ class MainWindow(ttk.Frame):
                     if message_id in self._displayed_message_ids:
                         self.controller.acknowledge_message(message_id)
                         continue
+                    packet["sender"] = packet.get("from")
+                    packet["recipient"] = self.username
+                    packet["body"] = packet.get("text", "")
+                    packet["verification_status"] = self.controller.verify_message(packet)
                     self._render_chat_message(packet)
                     if message_id:
                         self.controller.acknowledge_message(message_id)
@@ -1189,7 +1201,11 @@ class MainWindow(ttk.Frame):
                 "message_id": result.get("message_id"),
                 "sender": self.username, "recipient": recipient,
                 "body": message, "sent_at": result.get("sent_at"),
-                "reply_to": self.reply_to_message, "reactions": []
+                "reply_to": self.reply_to_message, "reactions": [],
+                "message_hash": result.get("message_hash"),
+                "signature": result.get("signature"),
+                "signature_algorithm": result.get("signature_algorithm"),
+                "verification_status": result.get("verification_status", "Unverified"),
             }
             self._render_chat_message(local_item)
             self.chat_message.set("")
