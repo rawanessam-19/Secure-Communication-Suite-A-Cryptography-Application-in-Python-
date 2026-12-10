@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Runtime data: private keys, accounts, messages and logs (never commit)
+secure_comm_suite/client_data/
+secure_comm_suite/server_data/
+*.log
+*.pem
+*.sqlite3
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

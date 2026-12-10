@@ -195,16 +195,37 @@ python -m pytest tests/test_message_store.py tests/test_network_server.py -v
 Compile the main integration modules:
 
 ```powershell
-python -m py_compile network_server.py network_client.py app/controller.py gui/main_window.py message_store.py
+python -m py_compile net/network_server.py net/network_client.py app/controller.py gui/main_window.py storage/message_store.py
 ```
 
 No output from `py_compile` indicates that the listed files compiled without a syntax error.
 
 **Important:** Test results depend on the exact code revision and local environment. Each team member should record the command, date, commit/revision, and actual output. Do not copy a previous test result and present it as a fresh run.
 
-## 8. Useful project entry points
+## 8. Project layout
 
-| File or directory | Responsibility |
+```
+README.md
+docs/                      specification, phase reports and test evidence
+  phase1/  phase2/  phase3/  phase4/
+secure_comm_suite/         the application (run every command from here)
+  main_client.py           starts a desktop client
+  server_main.py           starts the TCP relay server
+  config.py                shared crypto parameters
+  requirements.txt
+  crypto/                  AES-EAX, RSA (OAEP/PSS), SHA-256, message signing
+  keys/                    key pairs, session keys, trusted contacts
+  auth/                    password authentication (server + client)
+  net/                     framing, secure channel, network client, relay server
+  storage/                 message store, audit log, file vault
+  app/                     SessionController and end-to-end message service
+  gui/                     Tkinter windows
+  demos/                   demonstration scripts (py -m demos.demo_network)
+  tests/                   automated tests
+  client_data/ server_data/  created at run time, never committed
+```
+
+| File | Responsibility |
 |---|---|
 | `main_client.py` | Starts a desktop client |
 | `server_main.py` | Starts the TCP server |
@@ -212,13 +233,21 @@ No output from `py_compile` indicates that the listed files compiled without a s
 | `gui/login_window.py` | Login and registration interface |
 | `gui/main_window.py` | Main workspace and feature pages |
 | `app/controller.py` | Coordinates authentication, sessions, and application services |
-| `network_client.py` | Client-side TCP communication |
-| `network_server.py` | Server-side TCP communication |
-| `message_store.py` | Server-side message persistence and pending-message handling |
-| `secure_channel.py` | Secure communication channel integration |
+| `app/message_service.py` | End-to-end message encryption (AES-EAX + RSA-OAEP key exchange + SHA-256) |
+| `net/network_client.py` | Client-side TCP communication |
+| `net/network_server.py` | Server-side TCP communication |
+| `net/secure_channel.py` | Secure client-server channel |
+| `storage/message_store.py` | Server-side message persistence and pending-message handling |
+| `storage/file_vault.py` | File encryption/decryption workflow |
+| `keys/key_manager.py` | Key pairs, session keys and trusted-contact key management |
+| `auth/authentication.py` | Password hashing, accounts, lockout and session tokens |
 | `crypto/` | Cryptographic building blocks |
-| `key_manager.py` | Public identity and trusted-contact key management |
-| `file_vault.py` | File encryption/decryption workflow |
+
+Run a demonstration script from `secure_comm_suite`, for example:
+
+```powershell
+python -m demos.demo_network
+```
 
 ## 9. Security and collaboration notes
 

@@ -1,9 +1,0 @@
-{
-  "version": 1,
-  "servers": {
-    "127.0.0.1:5050": {
-      "fingerprint": "4C54:8BAB:F231:6149:03E6:F01C:66E3:AAF5:A60D:C532:8CA1:1500:4AA9:2C27:D3E1:9BBB",
-      "first_seen": "2026-12-09T15:31:59Z"
-    }
-  }
-}
