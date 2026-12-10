@@ -11,6 +11,9 @@ from crypto.hashing import (
 )
 from crypto.public_key import import_public
 from storage.file_vault import encrypt_file, decrypt_file
+from app.crypto_tool import (
+    CryptoToolError, new_key_hex, encrypt_text, decrypt_text, flip_bit
+)
 
 
 # ---------------------------------------------------------
@@ -216,6 +219,7 @@ class MainWindow(ttk.Frame):
             ("chat", "▤", "Messages"),
             ("keys", "⌑", "Key manager"),
             ("integrity", "✓", "Integrity checker"),
+            ("crypto", "⇄", "Encrypt / Decrypt"),
             ("vault", "▣", "File vault"),
             ("activity", "◷", "Security activity"),
         ]
@@ -346,6 +350,7 @@ class MainWindow(ttk.Frame):
             "chat": "Messages",
             "keys": "Key manager",
             "integrity": "Integrity checker",
+            "crypto": "Encrypt / Decrypt",
             "vault": "File vault",
             "activity": "Security activity",
         }
@@ -493,6 +498,7 @@ class MainWindow(ttk.Frame):
             ("Open messages", "chat"),
             ("Manage keys", "keys"),
             ("Verify integrity", "integrity"),
+            ("Encrypt text", "crypto"),
             ("Open file vault", "vault"),
         ):
             ttk.Button(
@@ -586,6 +592,7 @@ class MainWindow(ttk.Frame):
         self._build_chat()
         self._build_keys()
         self._build_integrity()
+        self._build_crypto()
         self._build_vault()
         self._build_activity()
 
@@ -1531,6 +1538,184 @@ class MainWindow(ttk.Frame):
     # -----------------------------------------------------
     # Integrity checker
     # -----------------------------------------------------
+
+    # -----------------------------------------------------
+    # Encrypt / Decrypt tool (AES-128-EAX)
+    # -----------------------------------------------------
+
+    def _build_crypto(self):
+        page = self._new_page(
+            "crypto",
+            "Encrypt / Decrypt",
+            "Encrypt text with AES-128-EAX, inspect the nonce, ciphertext "
+            "and tag, then decrypt it or see tampering being detected."
+        )
+        card = self._card(page, padding=18)
+
+        key_row = tk.Frame(card, bg=C["surface"])
+        key_row.pack(fill="x")
+        self._label(key_row, "Key (32 hex characters, 128-bit)",
+                    bold=True).pack(anchor="w")
+        key_line = tk.Frame(key_row, bg=C["surface"])
+        key_line.pack(fill="x", pady=(6, 0))
+        self.crypto_key = tk.StringVar()
+        self.crypto_key_show = tk.BooleanVar(value=False)
+        self.crypto_key_entry = self._entry(
+            key_line, self.crypto_key, width=48, show="•"
+        )
+        self.crypto_key_entry.pack(side="left", fill="x", expand=True, ipady=3)
+        ttk.Checkbutton(
+            key_line, text="Show", variable=self.crypto_key_show,
+            command=self._toggle_crypto_key
+        ).pack(side="left", padx=(8, 0))
+        ttk.Button(
+            key_line, text="Generate key", style="Secondary.TButton",
+            command=self.crypto_generate_key
+        ).pack(side="left", padx=(8, 0))
+
+        aad_row = tk.Frame(card, bg=C["surface"])
+        aad_row.pack(fill="x", pady=(10, 0))
+        self._label(aad_row, "Associated data (optional, authenticated "
+                    "but not encrypted)", muted=True).pack(side="left")
+        self.crypto_aad = tk.StringVar()
+        self._entry(aad_row, self.crypto_aad, width=30).pack(
+            side="left", fill="x", expand=True, padx=(10, 0), ipady=2)
+
+        self._label(card, "Message", bold=True).pack(anchor="w", pady=(10, 4))
+        self.crypto_message = self._crypto_text(card, height=3)
+
+        actions = tk.Frame(card, bg=C["surface"])
+        actions.pack(fill="x", pady=(10, 0))
+        ttk.Button(actions, text="Encrypt", style="Accent.TButton",
+                   command=self.crypto_encrypt).pack(side="left")
+        ttk.Button(actions, text="Decrypt", style="Accent.TButton",
+                   command=self.crypto_decrypt).pack(side="left", padx=8)
+        ttk.Button(actions, text="Tamper (flip one bit)",
+                   style="Secondary.TButton",
+                   command=self.crypto_tamper).pack(side="left")
+        ttk.Button(actions, text="Clear", style="Secondary.TButton",
+                   command=self.crypto_clear).pack(side="left", padx=8)
+
+        fields = tk.Frame(card, bg=C["surface"])
+        fields.pack(fill="x", pady=(12, 0))
+        fields.columnconfigure(1, weight=1)
+        fields.columnconfigure(3, weight=1)
+        self.crypto_nonce = tk.StringVar()
+        self.crypto_tag = tk.StringVar()
+        for column, (label, var) in enumerate((
+            ("Nonce (Base64)", self.crypto_nonce),
+            ("Tag (Base64)", self.crypto_tag),
+        )):
+            self._label(fields, label, muted=True).grid(
+                row=0, column=column * 2, sticky="w",
+                padx=(0 if column == 0 else 14, 8))
+            self._entry(fields, var, width=26).grid(
+                row=0, column=column * 2 + 1, sticky="ew", ipady=2)
+
+        self._label(card, "Ciphertext (Base64)", muted=True).pack(
+            anchor="w", pady=(10, 4))
+        self.crypto_ciphertext = self._crypto_text(card, height=2)
+
+        self.crypto_status = self._status(
+            card, "Generate or enter a key, type a message, then press Encrypt."
+        )
+
+    def _crypto_text(self, parent, height):
+        box = tk.Text(
+            parent, height=height, wrap="char",
+            bg=C["surface_alt"], fg=C["text"],
+            relief="flat", bd=0,
+            font=("Segoe UI", 10),
+            padx=10, pady=8,
+            highlightthickness=1,
+            highlightbackground=C["border"]
+        )
+        box.pack(fill="x")
+        return box
+
+    def _set_text(self, box, value):
+        box.delete("1.0", "end")
+        box.insert("1.0", value)
+
+    def _crypto_fail(self, error):
+        self.crypto_status.configure(text=str(error), fg=C["danger"])
+
+    def _toggle_crypto_key(self):
+        self.crypto_key_entry.configure(
+            show="" if self.crypto_key_show.get() else "•"
+        )
+
+    def crypto_generate_key(self):
+        self.crypto_key.set(new_key_hex())
+        self.crypto_status.configure(
+            text="New random 128-bit key generated.", fg=C["success"]
+        )
+        self._record_activity("Encryption", "Generated an AES-128 key")
+
+    def crypto_encrypt(self):
+        try:
+            packet = encrypt_text(
+                self.crypto_key.get(),
+                self.crypto_message.get("1.0", "end-1c"),
+                self.crypto_aad.get(),
+            )
+        except CryptoToolError as error:
+            self._crypto_fail(error)
+            return
+        self.crypto_nonce.set(packet["nonce"])
+        self.crypto_tag.set(packet["tag"])
+        self._set_text(self.crypto_ciphertext, packet["ciphertext"])
+        self.crypto_status.configure(
+            text="Encrypted with AES-128-EAX and a fresh random nonce. "
+                 "Press Decrypt to check the tag and recover the message.",
+            fg=C["success"]
+        )
+        self._record_activity("Encryption", "Encrypted text with AES-128-EAX")
+
+    def crypto_decrypt(self):
+        try:
+            message = decrypt_text(
+                self.crypto_key.get(),
+                self.crypto_nonce.get(),
+                self.crypto_ciphertext.get("1.0", "end-1c"),
+                self.crypto_tag.get(),
+                self.crypto_aad.get(),
+            )
+        except CryptoToolError as error:
+            self._crypto_fail(error)
+            self._record_activity("Encryption", "Decryption rejected")
+            return
+        self._set_text(self.crypto_message, message)
+        self.crypto_status.configure(
+            text="Tag verified. The message is authentic and was decrypted "
+                 "into the Message box.",
+            fg=C["success"]
+        )
+        self._record_activity("Encryption", "Decrypted and verified text")
+
+    def crypto_tamper(self):
+        try:
+            tampered = flip_bit(self.crypto_ciphertext.get("1.0", "end-1c"))
+        except CryptoToolError as error:
+            self._crypto_fail(error)
+            return
+        self._set_text(self.crypto_ciphertext, tampered)
+        self.crypto_status.configure(
+            text="One bit of the ciphertext was flipped. Press Decrypt: "
+                 "the tag check should now fail.",
+            fg=C["warning"]
+        )
+
+    def crypto_clear(self):
+        for var in (self.crypto_key, self.crypto_aad,
+                    self.crypto_nonce, self.crypto_tag):
+            var.set("")
+        self._set_text(self.crypto_message, "")
+        self._set_text(self.crypto_ciphertext, "")
+        self.crypto_status.configure(
+            text="Cleared. The key is no longer shown on this page.",
+            fg=C["muted"]
+        )
 
     def _build_integrity(self):
         page = self._new_page(
