@@ -29,8 +29,6 @@ class MessageDeletionTests(unittest.TestCase):
         self.assertIsNone(rows[0]["message_hash"])
 
     def test_startup_repairs_stale_normalized_sender_key(self):
-        # Simulate an older/corrupt denormalized key while preserving the
-        # authoritative sender field. Reopening the store must repair it.
         with self.store._connection() as db:
             db.execute(
                 "UPDATE messages SET sender_key='stale-user' WHERE message_id='m1'"

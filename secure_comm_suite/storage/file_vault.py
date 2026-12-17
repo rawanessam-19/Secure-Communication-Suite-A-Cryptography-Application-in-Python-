@@ -1,6 +1,3 @@
-
-"""Password-protected local file vault."""
-
 import os
 
 from Crypto.Protocol.KDF import PBKDF2
@@ -16,7 +13,7 @@ ITERATIONS = 600_000
 
 
 class VaultError(Exception):
-    """Invalid, damaged or inaccessible vault file."""
+    pass
 
 
 def _derive(password, salt):

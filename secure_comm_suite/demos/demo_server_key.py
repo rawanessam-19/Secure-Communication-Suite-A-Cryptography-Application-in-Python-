@@ -1,6 +1,3 @@
-"""Demo of the server key pair (Phase 3 report): created on the first start,
-loaded unchanged on later starts, never replaced by mistake."""
-
 import os
 import shutil
 import tempfile

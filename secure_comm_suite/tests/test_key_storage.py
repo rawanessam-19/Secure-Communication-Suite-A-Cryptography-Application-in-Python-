@@ -1,5 +1,3 @@
-"""Tests for Ahmed's Phase 3 part: key storage, loading and private-key protection."""
-
 import os
 import shutil
 import stat
@@ -28,7 +26,6 @@ class KeyStorageTests(unittest.TestCase):
     def _path(self, username, name):
         return os.path.join(self.base, username, name)
 
-    # ----- create / load -------------------------------------------------
     def test_create_identity_writes_both_files(self):
         public_pem = km.create_identity("alice", PASSWORD, self.base)
         self.assertTrue(public_pem.startswith(b"-----BEGIN PUBLIC KEY-----"))
@@ -60,7 +57,6 @@ class KeyStorageTests(unittest.TestCase):
         bob_private = km.load_identity("bob", PASSWORD, self.base)
         self.assertEqual(unwrap_session_key(wrapped, bob_private), b"k" * 16)
 
-    # ----- private-key protection ----------------------------------------
     def test_wrong_or_empty_password_rejected(self):
         km.create_identity("alice", PASSWORD, self.base)
         with self.assertRaises(KeyLoadError):
@@ -117,14 +113,13 @@ class KeyStorageTests(unittest.TestCase):
         mode = stat.S_IMODE(os.stat(self._path("alice", km.PRIVATE_KEY_FILE)).st_mode)
         self.assertEqual(mode, 0o600)
 
-    # ----- overwrite / password change -----------------------------------
     def test_existing_identity_not_overwritten(self):
         km.create_identity("alice", PASSWORD, self.base)
         first = km.load_public_key("alice", self.base)
         with self.assertRaises(CryptoError):
             km.create_identity("alice", "other password", self.base)
         self.assertEqual(km.load_public_key("alice", self.base), first)
-        km.load_identity("alice", PASSWORD, self.base)   # old password still works
+        km.load_identity("alice", PASSWORD, self.base)
 
     def test_overwrite_flag_creates_new_key(self):
         km.create_identity("alice", PASSWORD, self.base)
@@ -139,7 +134,7 @@ class KeyStorageTests(unittest.TestCase):
         with self.assertRaises(KeyLoadError):
             km.load_identity("alice", PASSWORD, self.base)
         key = km.load_identity("alice", "New#Pass2026", self.base)
-        self.assertEqual(key.publickey(), before)   # same key pair, fingerprint unchanged
+        self.assertEqual(key.publickey(), before)
 
     def test_change_password_needs_old_password(self):
         km.create_identity("alice", PASSWORD, self.base)
@@ -147,7 +142,6 @@ class KeyStorageTests(unittest.TestCase):
             km.change_identity_password("alice", "wrong", "New#Pass2026", self.base)
         km.load_identity("alice", PASSWORD, self.base)
 
-    # ----- usernames and generic key files -------------------------------
     def test_invalid_usernames_rejected(self):
         for bad in ("../bob", "al", "a" * 21, "bob/x", "bob\\x", "", None, "bo b"):
             with self.assertRaises(CryptoError):
@@ -160,7 +154,7 @@ class KeyStorageTests(unittest.TestCase):
         km.save_private_key(server, path, "server passphrase")
         self.assertEqual(km.load_private_key(path, "server passphrase"), server)
         with self.assertRaises(CryptoError):
-            km.save_private_key(server, path, "server passphrase")   # no silent overwrite
+            km.save_private_key(server, path, "server passphrase")
         with self.assertRaises(KeyLoadError):
             km.load_private_key(path, "wrong")
 

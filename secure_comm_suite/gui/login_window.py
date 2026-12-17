@@ -1,16 +1,9 @@
-
-"""SecureChat — Premium light login and registration experience."""
-
 import tkinter as tk
 from tkinter import ttk
 
 from auth.auth_client import AuthClientError
 from gui.background import BackgroundRunner
 
-
-# ---------------------------------------------------------
-# Design system — matches the light SecureChat dashboard
-# ---------------------------------------------------------
 
 C = {
     "bg": "#F2F5F7",
@@ -41,7 +34,6 @@ RULES_TEXT = (
 
 
 class LoginWindow(tk.Frame):
-    """Login and registration screen."""
 
     def __init__(self, master, controller, on_login):
         super().__init__(master, bg=C["bg"])
@@ -58,9 +50,6 @@ class LoginWindow(tk.Frame):
 
         self.login_user.focus_set()
 
-    # -----------------------------------------------------
-    # Styles
-    # -----------------------------------------------------
 
     def _configure_styles(self):
         style = ttk.Style(self)
@@ -90,15 +79,11 @@ class LoginWindow(tk.Frame):
             ]
         )
 
-    # -----------------------------------------------------
-    # Main layout
-    # -----------------------------------------------------
 
     def _build_layout(self):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
 
-        # Centered authentication workspace
         self.workspace = tk.Frame(self, bg=C["bg"])
         self.workspace.grid(row=0, column=0, sticky="nsew")
         self.workspace.grid_columnconfigure(0, weight=1)
@@ -131,7 +116,6 @@ class LoginWindow(tk.Frame):
 
         panel.grid_columnconfigure(0, weight=1)
 
-        # Brand
         brand = tk.Frame(panel, bg=C["navy"])
         brand.pack(anchor="w", padx=34, pady=(34, 0))
 
@@ -165,7 +149,6 @@ class LoginWindow(tk.Frame):
             font=("Segoe UI", 7, "bold"),
         ).pack(anchor="w", pady=(3, 0))
 
-        # Main brand message
         message = tk.Frame(panel, bg=C["navy"])
         message.pack(
             fill="both",
@@ -197,7 +180,6 @@ class LoginWindow(tk.Frame):
             wraplength=310,
         ).pack(anchor="w", pady=(17, 30))
 
-        # Security feature list
         features = [
             ("01", "Encrypted communication"),
             ("02", "Trusted public-key identities"),
@@ -226,7 +208,6 @@ class LoginWindow(tk.Frame):
                 font=("Segoe UI", 9),
             ).pack(side="left", padx=12)
 
-        # Footer
         tk.Label(
             panel,
             text="PRIVATE BY DESIGN  ·  SECURE BY DEFAULT",
@@ -249,7 +230,6 @@ class LoginWindow(tk.Frame):
 
         self.form_panel = panel
 
-        # Top label
         tk.Label(
             panel,
             text="SECURE ACCESS",
@@ -280,7 +260,6 @@ class LoginWindow(tk.Frame):
             row=2, column=0, sticky="w", pady=(0, 24)
         )
 
-        # View switcher
         switcher = tk.Frame(panel, bg="#F1F4F5")
         switcher.grid(row=3, column=0, sticky="ew", pady=(0, 22))
         switcher.grid_columnconfigure((0, 1), weight=1)
@@ -311,7 +290,6 @@ class LoginWindow(tk.Frame):
         )
         self.register_switch.grid(row=0, column=1, sticky="ew")
 
-        # Dynamic form container
         self.fields = tk.Frame(panel, bg=C["white"])
         self.fields.grid(row=4, column=0, sticky="nsew")
         self.fields.grid_columnconfigure(0, weight=1)
@@ -338,9 +316,6 @@ class LoginWindow(tk.Frame):
             font=("Segoe UI", 8),
         ).grid(row=6, column=0, sticky="w", pady=(24, 0))
 
-    # -----------------------------------------------------
-    # Form helpers
-    # -----------------------------------------------------
 
     def _field(self, parent, label, secret=False):
         container = tk.Frame(parent, bg=C["white"])
@@ -483,9 +458,6 @@ class LoginWindow(tk.Frame):
 
             self.reg_user.focus_set()
 
-    # -----------------------------------------------------
-    # Status and busy state
-    # -----------------------------------------------------
 
     def show(self, text, color=INFO_COLOR):
         self.status.configure(text=text, fg=color)
@@ -516,9 +488,6 @@ class LoginWindow(tk.Frame):
             return str(error)
         return "Something went wrong. Please try again."
 
-    # -----------------------------------------------------
-    # Login
-    # -----------------------------------------------------
 
     def submit_login(self):
         if self.busy:
@@ -553,9 +522,6 @@ class LoginWindow(tk.Frame):
         self.show("")
         self.on_login(session)
 
-    # -----------------------------------------------------
-    # Registration
-    # -----------------------------------------------------
 
     def submit_register(self):
         if self.busy:

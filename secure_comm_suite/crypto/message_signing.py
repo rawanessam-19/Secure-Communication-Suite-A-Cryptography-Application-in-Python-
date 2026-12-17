@@ -1,4 +1,3 @@
-"""Canonical RSA-PSS message signing and verification for SecureChat."""
 import base64
 import hashlib
 import json

@@ -1,17 +1,14 @@
-"""Domain-specific errors raised by cryptographic modules."""
-
-
 class CryptoError(Exception):
-    """Base class for invalid cryptographic input or operation failures."""
+    pass
 
 
 class IntegrityError(CryptoError):
-    """Ciphertext authentication or digest verification failed."""
+    pass
 
 
 class KeyLoadError(CryptoError):
-    """A key could not be loaded or did not have the requested type."""
+    pass
 
 
 class KeyWrapError(CryptoError):
-    """A wrapped symmetric key could not be unwrapped."""
+    pass

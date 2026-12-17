@@ -104,7 +104,7 @@ def test_non_bytes_key_rejected():
 def test_message_round_trip(key):
     packet = encrypt_message(key, "Secret text message", AAD)
     assert set(packet) == {"nonce", "ciphertext", "tag"}
-    assert all(isinstance(v, str) for v in packet.values())   # JSON-ready
+    assert all(isinstance(v, str) for v in packet.values())
     assert decrypt_message(key, packet, AAD) == "Secret text message"
 
 
@@ -118,6 +118,6 @@ def test_message_tampered_rejected(key):
 
 def test_message_malformed_rejected(key):
     with pytest.raises(ValueError):
-        decrypt_message(key, {"nonce": "abc"})          # missing fields
+        decrypt_message(key, {"nonce": "abc"})
     with pytest.raises(ValueError):
         decrypt_message(key, {"nonce": "!!", "ciphertext": "!!", "tag": "!!"})

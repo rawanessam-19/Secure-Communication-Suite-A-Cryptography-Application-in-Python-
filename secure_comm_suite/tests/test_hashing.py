@@ -41,7 +41,7 @@ class HashingTests(unittest.TestCase):
             h.sha256(12345)
 
     def test_file_hash_matches_in_memory_hash(self):
-        data = os.urandom(200_000)  # larger than one 64 KiB chunk
+        data = os.urandom(200_000)
         path = self._temp_file(data)
         self.assertEqual(h.sha256_file(path), h.sha256_hex(data))
 

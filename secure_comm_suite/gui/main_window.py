@@ -1,6 +1,3 @@
-
-"""SecureChat — Professional light desktop workspace."""
-
 import os
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
@@ -15,10 +12,6 @@ from app.crypto_tool import (
     CryptoToolError, new_key_hex, encrypt_text, decrypt_text, flip_bit
 )
 
-
-# ---------------------------------------------------------
-# Design system
-# ---------------------------------------------------------
 
 C = {
     "bg": "#F3F5F8",
@@ -67,9 +60,6 @@ class MainWindow(ttk.Frame):
         self._build_pages()
         self.show_page("dashboard")
 
-    # -----------------------------------------------------
-    # Styling
-    # -----------------------------------------------------
 
     def _configure_styles(self):
         style = ttk.Style(self)
@@ -176,9 +166,6 @@ class MainWindow(ttk.Frame):
             foreground=[("selected", C["text"])]
         )
 
-    # -----------------------------------------------------
-    # Main shell
-    # -----------------------------------------------------
 
     def _build_shell(self):
         self.sidebar = tk.Frame(self, bg=C["sidebar"], width=225)
@@ -230,7 +217,6 @@ class MainWindow(ttk.Frame):
         spacer = tk.Frame(self.sidebar, bg=C["sidebar"])
         spacer.pack(fill="both", expand=True)
 
-        # Session identity at the bottom
         user_card = tk.Frame(self.sidebar, bg="#203943")
         user_card.pack(fill="x", padx=13, pady=14)
 
@@ -255,7 +241,6 @@ class MainWindow(ttk.Frame):
             font=("Segoe UI", 8)
         ).pack(anchor="w")
 
-        # Logout button: return to the login/register screen.
         self.logout_button = tk.Button(
             self.sidebar,
             text="↪  Log out",
@@ -367,9 +352,6 @@ class MainWindow(ttk.Frame):
         elif page_id == "keys":
             self.refresh_key_info()
 
-    # -----------------------------------------------------
-    # Reusable layout helpers
-    # -----------------------------------------------------
 
     def _new_page(self, page_id, title, subtitle):
         page = tk.Frame(self.content, bg=C["bg"])
@@ -427,12 +409,8 @@ class MainWindow(ttk.Frame):
         label.pack(fill="x", pady=(12, 0))
         return label
 
-    # -----------------------------------------------------
-    # Overview dashboard and security activity
-    # -----------------------------------------------------
 
     def _record_activity(self, category, detail):
-        """Record a short, non-secret event for this signed-in UI session."""
         from datetime import datetime
         stamp = datetime.now().astimezone().strftime("%H:%M")
         safe_detail = str(detail).replace("\\n", " ")[:120]
@@ -582,9 +560,6 @@ class MainWindow(ttk.Frame):
         for stamp, category, detail in self.activity_events:
             self.activity_table.insert("", "end", values=(stamp, category, detail))
 
-    # -----------------------------------------------------
-    # Contacts
-    # -----------------------------------------------------
 
     def _build_pages(self):
         self._build_dashboard()
@@ -712,7 +687,6 @@ class MainWindow(ttk.Frame):
             )
 
     def add_contact(self):
-        """Add a trusted contact using the username and multiline PEM on this page."""
         name = self.contact_name.get().strip()
         pem = self.contact_public_key.get("1.0", "end-1c").strip()
 
@@ -801,9 +775,6 @@ class MainWindow(ttk.Frame):
                 fg=C["success"]
             )
 
-    # -----------------------------------------------------
-    # Chat
-    # -----------------------------------------------------
 
     def _build_chat(self):
         page = self._new_page(
@@ -830,8 +801,6 @@ class MainWindow(ttk.Frame):
         self._chat_messages = {}
         self.reply_to_message = None
 
-        # Scrollable conversation area. Each message gets its own bubble and
-        # its own reply/reaction controls, rather than a shared toolbar.
         history_shell = tk.Frame(
             card, bg=C["surface_alt"], highlightthickness=1,
             highlightbackground=C["border"]
@@ -906,7 +875,6 @@ class MainWindow(ttk.Frame):
         return item.get("body") if "body" in item else item.get("text", "")
 
     def _render_chat_message(self, item, append=True):
-        """Render one compact, individually actionable chat bubble."""
         message_id = item.get("message_id")
         if not message_id or message_id in self._displayed_message_ids:
             return
@@ -923,8 +891,6 @@ class MainWindow(ttk.Frame):
         row = tk.Frame(self.chat_messages_frame, bg=C["surface_alt"])
         row.pack(fill="x", padx=20, pady=(8, 5))
 
-        # Keep bubbles readable and compact instead of stretching them across
-        # the entire conversation panel. Width adapts to the available space.
         available = max(520, self.chat_canvas.winfo_width() or 900)
         bubble_width = min(660, max(360, int(available * 0.70)))
         bubble = tk.Frame(
@@ -933,9 +899,6 @@ class MainWindow(ttk.Frame):
             width=bubble_width
         )
         bubble.pack(anchor="e" if own_message else "w")
-        # Let Tk calculate the bubble height from its children. Disabling
-        # geometry propagation here caused the content to be clipped on
-        # some Windows scaling/DPI configurations.
         bubble.pack_propagate(True)
 
         header = tk.Frame(bubble, bg=bubble_bg)
@@ -1003,15 +966,12 @@ class MainWindow(ttk.Frame):
         )
         body_label.pack(fill="x", anchor="w")
 
-        # Deleted messages are immutable tombstones: no reply, reaction,
-        # verification badge, or further delete actions are offered.
         if is_deleted:
             if append:
                 self.chat_canvas.update_idletasks()
                 self.chat_canvas.yview_moveto(1.0)
             return
 
-        # Reactions are small count chips, visually separated from the message.
         reactions = item.get("reactions") or []
         reaction_counts = {}
         for reaction in reactions:
@@ -1028,7 +988,6 @@ class MainWindow(ttk.Frame):
                     highlightthickness=1, highlightbackground="#DCE5E9"
                 ).pack(side="left", padx=(0, 5))
 
-        # Lightweight action toolbar: controls belong to this message only.
         actions = tk.Frame(bubble, bg=bubble_bg)
         actions.pack(fill="x", pady=(3, 0))
         tk.Frame(actions, bg=bubble_edge, height=1).pack(fill="x", pady=(0, 6))
@@ -1073,8 +1032,6 @@ class MainWindow(ttk.Frame):
                 lambda mid=message_id: self.delete_chat_message(mid, "everyone")
             )
 
-        # Recalculate natural geometry after all children are packed. Keep
-        # text wrapping responsive to the available conversation width.
         bubble.update_idletasks()
         body_label.configure(wraplength=max(240, bubble_width - 38))
 
@@ -1087,8 +1044,6 @@ class MainWindow(ttk.Frame):
             child.destroy()
         self._displayed_message_ids.clear()
         self._chat_messages.clear()
-        # Populate first so replies can always resolve their original message,
-        # even when a history page is rendered in one pass.
         for item in messages:
             if item.get("message_id"):
                 self._chat_messages[item["message_id"]] = dict(item)
@@ -1142,7 +1097,6 @@ class MainWindow(ttk.Frame):
             )
 
     def poll_chat_messages(self):
-        """Display pushed chat messages and asynchronous relay errors."""
         import queue
         try:
             transport = self.controller.auth_client.transport
@@ -1161,7 +1115,7 @@ class MainWindow(ttk.Frame):
                     packet["recipient"] = self.username
                     packet["body"] = packet.get("text", "")
                     packet["verification_status"] = self.controller.verify_message(packet)
-                    packet = self.controller.open_message(packet)   # decrypt (E2E)
+                    packet = self.controller.open_message(packet)
                     self._render_chat_message(packet)
                     if message_id:
                         self.controller.acknowledge_message(message_id)
@@ -1172,8 +1126,6 @@ class MainWindow(ttk.Frame):
                 elif kind in ("REACTION_UPDATE", "MESSAGE_DELETED"):
                     current_peer = self.chat_recipient.get().strip()
                     if current_peer:
-                        # Reload from the authoritative server history so a
-                        # delete-for-everyone tombstone appears immediately.
                         self.load_chat_history()
                     else:
                         self.chat_status.configure(
@@ -1281,9 +1233,6 @@ class MainWindow(ttk.Frame):
                 text=f"Message failed: {exc}", fg=C["danger"]
             )
 
-    # -----------------------------------------------------
-    # Key manager
-    # -----------------------------------------------------
 
     def _build_keys(self):
         page = self._new_page(
@@ -1437,7 +1386,6 @@ class MainWindow(ttk.Frame):
             messagebox.showerror("Could not save public key", str(exc), parent=self)
 
     def import_contact_public_key(self):
-        """Import a contact's PEM public key and pin its fingerprint as trusted."""
         contact_name = simpledialog.askstring(
             "Import contact public key",
             "Enter the contact's SecureChat username:",
@@ -1478,8 +1426,6 @@ class MainWindow(ttk.Frame):
             with open(source_path, "rb") as key_file:
                 pem = key_file.read()
 
-            # import_public validates that this is a supported RSA public key,
-            # and rejects private keys and malformed PEM content.
             public_key = import_public(pem)
             result = km.check_contact(
                 self.username, contact_name, public_key, self.client_dir
@@ -1535,13 +1481,6 @@ class MainWindow(ttk.Frame):
                         info.get("messages", 0))
             )
 
-    # -----------------------------------------------------
-    # Integrity checker
-    # -----------------------------------------------------
-
-    # -----------------------------------------------------
-    # Encrypt / Decrypt tool (AES-128-EAX)
-    # -----------------------------------------------------
 
     def _build_crypto(self):
         page = self._new_page(
@@ -1823,9 +1762,6 @@ class MainWindow(ttk.Frame):
             fg=C["success"] if valid else C["danger"]
         )
 
-    # -----------------------------------------------------
-    # File vault
-    # -----------------------------------------------------
 
     def _build_vault(self):
         page = self._new_page(
@@ -2041,9 +1977,6 @@ class MainWindow(ttk.Frame):
                 parent=self
             )
 
-    # -----------------------------------------------------
-    # Shared actions
-    # -----------------------------------------------------
 
     def _copy(self, text):
         self.clipboard_clear()
@@ -2051,7 +1984,6 @@ class MainWindow(ttk.Frame):
         self.update()
 
     def logout(self):
-        """Close the local session and return to the login screen."""
         if not messagebox.askyesno(
             "Sign out", "Are you sure you want to log out?", parent=self
         ):
@@ -2063,7 +1995,6 @@ class MainWindow(ttk.Frame):
         except Exception as exc:
             error = exc
         finally:
-            # Switch screens immediately; do not wait for the session poller.
             if callable(self.on_logout):
                 self.on_logout()
 

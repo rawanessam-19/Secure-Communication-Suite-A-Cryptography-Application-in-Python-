@@ -168,6 +168,18 @@ Use copies of test files. Do not experiment with the only copy of important data
 
 ## 7. Automated tests and syntax validation
 
+Run the whole suite (452 tests on the final revision; the GUI tests open a window and may ask you to confirm the logout dialog):
+
+```powershell
+py -m pytest -q
+```
+
+Show the corrected course-skeleton encryption pipeline:
+
+```powershell
+py -m demos.demo_crypto_workers
+```
+
 Run the focused message-store tests:
 
 ```powershell
@@ -218,7 +230,8 @@ secure_comm_suite/         the application (run every command from here)
   auth/                    password authentication (server + client)
   net/                     framing, secure channel, network client, relay server
   storage/                 message store, audit log, file vault
-  app/                     SessionController and end-to-end message service
+  app/                     SessionController, end-to-end message service,
+                           Encrypt/Decrypt tool, skeleton crypto workers
   gui/                     Tkinter windows
   demos/                   demonstration scripts (py -m demos.demo_network)
   tests/                   automated tests

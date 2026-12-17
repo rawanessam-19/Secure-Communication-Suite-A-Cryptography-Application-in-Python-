@@ -1,6 +1,3 @@
-
-"""Secure Communication Suite - Network Client Entry Point."""
-
 import os
 
 from app.controller import SessionController

@@ -1,5 +1,3 @@
-"""SHA-256 message/file hashing, digest verification and key fingerprints."""
-
 import hashlib
 import hmac
 
@@ -20,17 +18,14 @@ def _to_bytes(data) -> bytes:
 
 
 def sha256(data) -> bytes:
-    """Return the raw SHA-256 digest of data."""
     return hashlib.new(config.HASH_NAME, _to_bytes(data)).digest()
 
 
 def sha256_hex(data) -> str:
-    """Return the SHA-256 digest of data as lowercase hex."""
     return hashlib.new(config.HASH_NAME, _to_bytes(data)).hexdigest()
 
 
 def sha256_file(path) -> str:
-    """Hash a file in 64 KiB chunks and return the hex digest."""
     h = hashlib.new(config.HASH_NAME)
     try:
         with open(path, "rb") as f:
@@ -42,7 +37,6 @@ def sha256_file(path) -> str:
 
 
 def verify_digest(data, expected_hex) -> bool:
-    """Recompute the digest of data and compare in constant time."""
     if not isinstance(expected_hex, str):
         raise CryptoError("expected digest must be a hex string")
     try:
@@ -53,7 +47,6 @@ def verify_digest(data, expected_hex) -> bool:
 
 
 def fingerprint(public_key) -> str:
-    """SHA-256 of the DER public key as 16 colon-separated groups of 4 hex chars."""
     if not isinstance(public_key, RSA.RsaKey):
         raise CryptoError("expected an RSA key")
     der = public_key.publickey().export_key(format="DER")
@@ -61,7 +54,6 @@ def fingerprint(public_key) -> str:
     return ":".join(h[i:i + 4] for i in range(0, len(h), 4))
 
 def verify_file_digest(path, expected_hex) -> bool:
-    """Hash a file in chunks and compare with the expected hex digest in constant time."""
     if not isinstance(expected_hex, str):
         raise CryptoError("expected digest must be a hex string")
     try:

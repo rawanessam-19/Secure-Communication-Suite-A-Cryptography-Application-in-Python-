@@ -1,7 +1,3 @@
-"""Run slow work (PBKDF2, RSA key generation, network requests) off the
-Tkinter main thread and deliver the result back on it (SDD Table 3: only
-the GUI thread may touch widgets; it polls a queue with after())."""
-
 import queue
 import threading
 
@@ -15,12 +11,10 @@ class BackgroundRunner:
         self._polling = False
 
     def run(self, work, on_done):
-        """Call work() in a thread, then on_done(result, error) on the main
-        thread. error is the exception work() raised, or None."""
         def target():
             try:
                 self._results.put((on_done, work(), None))
-            except Exception as exc:          # delivered to the GUI
+            except Exception as exc:
                 self._results.put((on_done, None, exc))
 
         threading.Thread(target=target, daemon=True).start()
@@ -37,5 +31,5 @@ class BackgroundRunner:
             pass
         try:
             self._widget.after(POLL_MS, self._poll)
-        except Exception:                     # widget destroyed
+        except Exception:
             self._polling = False

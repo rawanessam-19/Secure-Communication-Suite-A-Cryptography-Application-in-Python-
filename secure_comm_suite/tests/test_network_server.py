@@ -1,10 +1,3 @@
-"""Tests for network_server.py (CSE461, Phase 4).
-
-End to end over real TCP on 127.0.0.1: AuthClient -> NetworkClient ->
-RelayServer -> ClientHandler -> handle_auth_request -> AuthService, with
-real password hashing and real RSA keys.
-"""
-
 import os
 import queue
 import shutil
@@ -36,8 +29,6 @@ def wait_until(condition, timeout=3.0):
     return condition()
 
 
-
-
 def signed_chat(session, sender, recipient, body, message_id, reply_to=None):
     return {
         "type": "CHAT", "to": recipient, "text": body,
@@ -57,9 +48,6 @@ class ServerTestCase(unittest.TestCase):
             os.path.join(self.dir, "server_data", "users.json"),
             max_failed_attempts=2)
         self.log = []
-        # Each test gets its own mailbox database. The production default is
-        # intentionally persistent, but sharing it here leaks old messages
-        # and message IDs across test runs.
         test_message_store = MessageStore(
             os.path.join(self.dir, "server_data", "messages.sqlite3")
         )
@@ -108,7 +96,7 @@ class AuthOverTcpTests(ServerTestCase):
     def test_lockout_over_tcp(self):
         client = self.auth_client()
         client.register("alice", PASSWORD, PASSWORD)
-        for _ in range(2):                         # max_failed_attempts=2
+        for _ in range(2):
             with self.assertRaises(AuthClientError):
                 client.login("alice", "Wrong#Pass2026")
         with self.assertRaises(AccountLockedError) as ctx:
@@ -132,7 +120,7 @@ class AuthOverTcpTests(ServerTestCase):
         def login(client, name, pw):
             try:
                 results[name] = client.login(name, pw)
-            except Exception as exc:               # reported below
+            except Exception as exc:
                 errors.append(exc)
 
         threads = [threading.Thread(target=login, args=a) for a in
@@ -150,7 +138,7 @@ class AuthOverTcpTests(ServerTestCase):
         client.register("alice", PASSWORD, PASSWORD)
         client.login("alice", PASSWORD)
         self.assertEqual(self.service.active_sessions("alice"), 1)
-        net.close()                                # no LOGOUT sent
+        net.close()
         self.assertTrue(wait_until(
             lambda: self.service.active_sessions("alice") == 0))
 
@@ -177,12 +165,12 @@ class BadInputTests(ServerTestCase):
         body = b"{not json"
         s.sendall(struct.pack(">I", len(body)) + body)
         self.assertEqual(recv_frame(s)["code"], "bad_request")
-        send_frame(s, {"type": "PING"})            # still connected
+        send_frame(s, {"type": "PING"})
         self.assertEqual(recv_frame(s)["code"], "unsupported")
 
     def test_oversized_frame_answered_then_closed(self):
         s = self.raw_socket()
-        s.sendall(struct.pack(">I", 1024 ** 3))    # claims 1 GB
+        s.sendall(struct.pack(">I", 1024 ** 3))
         self.assertEqual(recv_frame(s)["code"], "frame_too_large")
         with self.assertRaises(ConnectionError):
             recv_frame(s)
@@ -195,7 +183,7 @@ class BadInputTests(ServerTestCase):
         self.assertTrue(wait_until(lambda: not self.server.clients))
 
     def test_idle_client_is_kept(self):
-        self.server.timeout = 0.2                  # applies to new clients
+        self.server.timeout = 0.2
         net = self.connect()
         time.sleep(0.6)
         self.assertTrue(net.connected)
@@ -230,8 +218,6 @@ class ServerLifecycleTests(ServerTestCase):
     def test_port_in_use(self):
         with self.assertRaises(OSError):
             RelayServer(self.service, "127.0.0.1", self.server.port).start()
-
-
 
 
 class ChatReplyAndReactionTests(ServerTestCase):

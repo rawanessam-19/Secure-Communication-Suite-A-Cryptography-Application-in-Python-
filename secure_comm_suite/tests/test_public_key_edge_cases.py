@@ -1,4 +1,3 @@
-
 import unittest
 
 from crypto import public_key as pk

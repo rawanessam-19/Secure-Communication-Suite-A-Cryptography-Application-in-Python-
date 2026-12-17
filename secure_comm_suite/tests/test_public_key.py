@@ -86,7 +86,7 @@ class KeyWrapTests(unittest.TestCase):
 
     def test_wrap_unwrap_round_trip(self):
         wrapped = pk.wrap_session_key(self.session_key, self.bob.publickey())
-        self.assertEqual(len(wrapped), 256)  # RSA-2048 modulus size
+        self.assertEqual(len(wrapped), 256)
         self.assertNotIn(self.session_key, wrapped)
         self.assertEqual(pk.unwrap_session_key(wrapped, self.bob), self.session_key)
 
@@ -108,7 +108,6 @@ class KeyWrapTests(unittest.TestCase):
         self.assertEqual(pk.unwrap_session_key(wrapped, self.bob), self.session_key)
 
     def test_works_with_imported_pem_keys(self):
-        # sender only has Bob's exported public key, Bob loads his encrypted private key
         bob_pub = pk.import_public(pk.export_public(self.bob))
         bob_priv = pk.import_private(pk.export_private(self.bob, "bob pass"), "bob pass")
         wrapped = pk.wrap_session_key(self.session_key, bob_pub)
@@ -262,7 +261,6 @@ class DigitalSignatureTests(unittest.TestCase):
 
         signature = pk.sign_message(message, self.alice)
 
-        # RSA-2048 signature must be 256 bytes.
         self.assertEqual(len(signature), 256)
 
 if __name__ == "__main__":

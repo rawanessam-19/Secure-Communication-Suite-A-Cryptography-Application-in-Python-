@@ -1,10 +1,3 @@
-"""Persistent store-and-forward mailbox for CipherLink messages.
-
-Messages remain in SQLite after acknowledgement so conversation history is
-available. The server timestamps each message in UTC. This module stores the
-message body as supplied; the existing secure channel protects it in transit,
-but this is not end-to-end encryption or encrypted-at-rest storage.
-"""
 from __future__ import annotations
 
 import os
@@ -28,7 +21,6 @@ class MessageStore:
 
     @contextmanager
     def _connection(self):
-        """Commit/rollback the transaction and always close the SQLite handle."""
         db = self._connect()
         try:
             with db:
@@ -58,11 +50,6 @@ class MessageStore:
             )}
             if "reply_to" not in columns:
                 db.execute("ALTER TABLE messages ADD COLUMN reply_to TEXT")
-            # sender_key/recipient_key are normalized lookup columns derived
-            # from the authoritative display-name fields. Repair stale values
-            # in databases created by older builds before authorization checks.
-            # Python casefold is used (rather than SQLite lower()) so the
-            # normalization matches the rest of the application.
             for identity_row in db.execute(
                     "SELECT message_id, sender, recipient, sender_key, recipient_key "
                     "FROM messages").fetchall():
@@ -104,7 +91,6 @@ class MessageStore:
         message_id = str(client_message_id or uuid.uuid4())
         sent_at = self._now()
         with self._connection() as db:
-            # Idempotency: a retried client packet cannot create a second row.
             db.execute("""INSERT OR IGNORE INTO messages
                 (message_id, sender, recipient, sender_key, recipient_key,
                  body, sent_at, delivered_at, reply_to, message_hash, signature,
@@ -155,7 +141,6 @@ class MessageStore:
         return result
 
     def delete_for_me(self, username, message_id):
-        """Hide a message from one participant without affecting the peer."""
         with self._connection() as db:
             row = db.execute(
                 "SELECT sender_key, recipient_key FROM messages WHERE message_id=?",
@@ -171,7 +156,6 @@ class MessageStore:
         return True
 
     def delete_for_everyone(self, username, message_id):
-        """Tombstone a message. Only its original sender may delete for everyone."""
         with self._connection() as db:
             row = db.execute(
                 "SELECT sender_key, recipient_key, deleted_at FROM messages WHERE message_id=?",
@@ -204,7 +188,6 @@ class MessageStore:
         return {row["sender_key"], row["recipient_key"]} == participants
 
     def react(self, username, message_id, emoji):
-        """Set or replace one user's reaction to a message."""
         with self._connection() as db:
             row = db.execute("""SELECT sender_key, recipient_key FROM messages
                 WHERE message_id=?""", (message_id,)).fetchone()

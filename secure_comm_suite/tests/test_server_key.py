@@ -1,5 +1,3 @@
-"""Tests for the server key pair (server_data/server_key.pem) in key_manager."""
-
 import os
 import shutil
 import tempfile
@@ -50,8 +48,8 @@ class ServerKeyTests(unittest.TestCase):
     def test_loaded_key_unwraps_channel_key(self):
         key, _ = km.load_or_create_server_key(PASSPHRASE, self.base)
         k_ch = km.new_session_key()
-        wrapped = wrap_session_key(k_ch, key.publickey())   # client side
-        loaded = km.load_server_key(PASSPHRASE, self.base)  # after restart
+        wrapped = wrap_session_key(k_ch, key.publickey())
+        loaded = km.load_server_key(PASSPHRASE, self.base)
         self.assertEqual(unwrap_session_key(wrapped, loaded), k_ch)
 
     def test_wrong_passphrase_never_replaces_key(self):

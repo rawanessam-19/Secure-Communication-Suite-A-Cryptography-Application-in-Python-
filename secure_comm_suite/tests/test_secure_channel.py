@@ -1,11 +1,3 @@
-"""Tests for secure_channel.py (CSE461, Phase 4; SDD 4.6, Tables 12-13, 16).
-
-Part 1: SEC record layer (encryption, tampering, replay, reflection).
-Part 2: handshake and server-key pinning over a socket pair.
-Part 3: the whole system over TCP, with an "attacker" proxy in the middle
-        that records, replays and tampers with frames (demo steps 7 and 9).
-"""
-
 import base64
 import json
 import os
@@ -30,8 +22,8 @@ from net.secure_channel import (CLIENT_TO_SERVER, SERVER_TO_CLIENT, ChannelError
                             ServerChannel, ServerKeyChangedError)
 
 PASSWORD = "Alice#Pass2026"
-SERVER_KEY = generate_keypair()            # generated once for all tests
-OTHER_KEY = generate_keypair()             # e.g. an attacker's server
+SERVER_KEY = generate_keypair()
+OTHER_KEY = generate_keypair()
 
 
 def wait_until(condition, timeout=5.0):
@@ -51,9 +43,6 @@ def channel_pair(key=b"k" * 16):
     return client, server
 
 
-# ==========================================================================
-# Part 1 - record layer
-# ==========================================================================
 class RecordLayerTests(unittest.TestCase):
     def setUp(self):
         self.client, self.server = channel_pair()
@@ -91,28 +80,28 @@ class RecordLayerTests(unittest.TestCase):
     def test_tampered_ciphertext_rejected(self):
         frame = self.client.wrap({"type": "LOGIN", "username": "alice"})
         ct = bytearray(base64.b64decode(frame["ct"]))
-        ct[0] ^= 1                                  # flip one bit
+        ct[0] ^= 1
         frame["ct"] = base64.b64encode(ct).decode()
         with self.assertRaisesRegex(ChannelError, "integrity"):
             self.server.unwrap(frame)
 
     def test_changed_sequence_number_rejected(self):
         frame = self.client.wrap({"type": "LOGIN"})
-        frame["seq"] = 99                           # seq is in the AAD
+        frame["seq"] = 99
         with self.assertRaisesRegex(ChannelError, "integrity"):
             self.server.unwrap(frame)
 
     def test_reflected_frame_rejected(self):
         frame = self.client.wrap({"type": "LOGOUT"})
         with self.assertRaisesRegex(ChannelError, "integrity"):
-            self.client.unwrap(frame)               # sent back to sender
+            self.client.unwrap(frame)
 
     def test_failed_frame_does_not_advance_counter(self):
         forged = self.client.wrap({"type": "X"})
         forged["seq"] = 50
         with self.assertRaises(ChannelError):
             self.server.unwrap(forged)
-        good = self.client.wrap({"type": "Y"})      # seq 2 < 50: still OK
+        good = self.client.wrap({"type": "Y"})
         self.assertEqual(self.server.unwrap(good)["type"], "Y")
 
     def test_wrong_key_rejected(self):
@@ -148,9 +137,6 @@ class RecordLayerTests(unittest.TestCase):
             self.client.wrap({"type": "PING"})
 
 
-# ==========================================================================
-# Part 2 - handshake and pinning
-# ==========================================================================
 class HandshakeTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -158,7 +144,6 @@ class HandshakeTests(unittest.TestCase):
         self.known = KnownServers(self.dir)
 
     def run_handshake(self, client_channel, server_side):
-        """server_side(sock) runs in a thread; returns its exception."""
         a, b = socket.socketpair()
         a.settimeout(3)
         b.settimeout(3)
@@ -195,20 +180,20 @@ class HandshakeTests(unittest.TestCase):
         again = ClientChannel("srv:5050", self.known)
         self.run_handshake(again, ServerChannel(SERVER_KEY).handshake)
         self.assertEqual(again.pin_status, "match")
-        self.assertNotEqual(bytes(again._key), bytes(client._key))  # fresh
+        self.assertNotEqual(bytes(again._key), bytes(client._key))
 
     def test_changed_server_key_is_refused_before_sending(self):
         self.run_handshake(ClientChannel("srv:5050", self.known),
                            ServerChannel(SERVER_KEY).handshake)
         seen = []
 
-        def impostor(sock):                      # a different server key
-            seen.append(recv_frame(sock))        # HELLO
+        def impostor(sock):
+            seen.append(recv_frame(sock))
             send_frame(sock, {"type": "SERVER_HELLO", "version": 1,
                               "server_public_key":
                                   export_public(OTHER_KEY).decode()})
             try:
-                seen.append(recv_frame(sock))    # CHANNEL_KEY must not come
+                seen.append(recv_frame(sock))
             except ConnectionError:
                 pass
 
@@ -217,8 +202,8 @@ class HandshakeTests(unittest.TestCase):
                                impostor)
         self.assertEqual([f["type"] for f in seen], ["HELLO"])
         self.assertIn("WARNING", str(ctx.exception))
-        self.assertIsInstance(ctx.exception, AuthClientError)   # GUI shows it
-        self.assertEqual(self.known.get("srv:5050"),           # pin kept
+        self.assertIsInstance(ctx.exception, AuthClientError)
+        self.assertEqual(self.known.get("srv:5050"),
                          fingerprint(SERVER_KEY))
 
     def test_expected_fingerprint(self):
@@ -231,14 +216,12 @@ class HandshakeTests(unittest.TestCase):
             self.run_handshake(bad, ServerChannel(OTHER_KEY).handshake)
 
     def test_server_without_private_key_cannot_confirm(self):
-        """A man-in-the-middle can replay the real server's public key but
-        cannot unwrap K_ch, so it cannot produce CHANNEL_OK."""
         def mitm(sock):
             recv_frame(sock)
             send_frame(sock, {"type": "SERVER_HELLO", "version": 1,
                               "server_public_key":
                                   export_public(SERVER_KEY).decode()})
-            recv_frame(sock)                     # CHANNEL_KEY: unreadable
+            recv_frame(sock)
             fake, _ = channel_pair(os.urandom(16))
             fake._send_dir = SERVER_TO_CLIENT
             send_frame(sock, fake.wrap({"type": "CHANNEL_OK"}))
@@ -281,12 +264,7 @@ class HandshakeTests(unittest.TestCase):
                          "new")
 
 
-# ==========================================================================
-# Part 3 - whole system over TCP, with an attacker in the middle
-# ==========================================================================
 def _hang_up(sock):
-    """shutdown() before close(): close() alone does not tell the peer
-    while another thread is still blocked reading the same socket."""
     try:
         sock.shutdown(socket.SHUT_RDWR)
     except OSError:
@@ -295,15 +273,12 @@ def _hang_up(sock):
 
 
 class AttackerProxy:
-    """Sits between client and server and forwards every frame, like an
-    attacker on the LAN. It records what it sees and can replay or tamper
-    with one client->server frame (number `target`, counting from 0)."""
 
     def __init__(self, server_port, action=None, target=None):
         self.server_port = server_port
-        self.action = action               # None, "replay" or "tamper"
+        self.action = action
         self.target = target
-        self.captured = bytearray()        # everything on the wire
+        self.captured = bytearray()
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(1)
@@ -334,7 +309,7 @@ class AttackerProxy:
                     data = encode_frame(frame)
                 server.sendall(data)
                 if n == self.target and self.action == "replay":
-                    server.sendall(data)          # the same frame again
+                    server.sendall(data)
                 n += 1
         except (ConnectionError, OSError):
             pass
@@ -388,7 +363,6 @@ class SystemTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("secured") for line in self.log))
 
     def test_eavesdropper_sees_no_password_or_names(self):
-        """Demo step 7: Wireshark shows only SEC frames with ciphertext."""
         proxy = AttackerProxy(self.server.port)
         self.addCleanup(proxy.close)
         client = AuthClient(self.secure_client(proxy.port), self.client_dir)
@@ -401,9 +375,8 @@ class SystemTests(unittest.TestCase):
             self.assertNotIn(secret, wire)
 
     def test_replayed_frame_closes_the_connection(self):
-        """Demo step 9: a captured frame sent again is rejected."""
         proxy = AttackerProxy(self.server.port, "replay", target=2)
-        self.addCleanup(proxy.close)          # frames: HELLO, KEY, request
+        self.addCleanup(proxy.close)
         t = self.secure_client(proxy.port)
         lost = queue.Queue()
         t.on_disconnect(lost.put)
@@ -432,7 +405,7 @@ class SystemTests(unittest.TestCase):
 
     def test_login_window_gets_the_server_key_warning(self):
         self.known.check(f"127.0.0.1:{self.server.port}",
-                         fingerprint(OTHER_KEY))     # pinned a different key
+                         fingerprint(OTHER_KEY))
         client = AuthClient(self.secure_client(), self.client_dir)
         with self.assertRaisesRegex(AuthClientError, "WARNING"):
             client.login("alice", PASSWORD)

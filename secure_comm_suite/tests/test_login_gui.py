@@ -1,6 +1,3 @@
-"""Drives the real Tkinter login/registration window: register, wrong
-password, login, logout. Skipped where no display is available."""
-
 import os
 import shutil
 import tempfile
@@ -17,9 +14,6 @@ PASSWORD = "Alice#Pass2026"
 
 
 class LoginWindowTests(unittest.TestCase):
-    # One Tk interpreter for all tests: creating many Tk() roots in one
-    # process fails intermittently on Windows ("can't find init.tcl").
-    # Each test gets its own Toplevel window instead.
     @classmethod
     def setUpClass(cls):
         try:
@@ -64,8 +58,7 @@ class LoginWindowTests(unittest.TestCase):
         win = self.app.frame
         self.assertIsInstance(win, LoginWindow)
 
-        # registration with a rule violation shows the specific message
-        win._show_view("register")             # login window now uses views, not tabs
+        win._show_view("register")
         win.reg_user_var.set("alice")
         win.reg_pass_var.set("short1")
         win.reg_confirm_var.set("short1")
@@ -73,31 +66,26 @@ class LoginWindowTests(unittest.TestCase):
         self.wait_until(lambda: not win.busy)
         self.assertIn("at least 8", self.status())
 
-        # successful registration: fingerprint shown, switched to login tab
         win.reg_pass_var.set(PASSWORD)
         win.reg_confirm_var.set(PASSWORD)
         win.submit_register()
-        self.assertTrue(win.busy)                  # work runs in background
+        self.assertTrue(win.busy)
         self.wait_until(lambda: not win.busy)
         self.assertIn("Account 'alice' created", self.status())
         self.assertEqual(win.current_view, "login")
         self.assertEqual(win.login_user_var.get(), "alice")
-        self.assertEqual(win.reg_pass_var.get(), "")     # cleared
+        self.assertEqual(win.reg_pass_var.get(), "")
 
-        # wrong password: generic message, password field cleared
         win.login_pass_var.set("Wrong#Pass1")
         win.submit_login()
         self.wait_until(lambda: not win.busy)
         self.assertEqual(self.status(), auth.GENERIC_LOGIN_ERROR)
         self.assertEqual(win.login_pass_var.get(), "")
 
-        # correct password: main window with the user's fingerprint
         win.login_pass_var.set(PASSWORD)
         win.submit_login()
         self.wait_until(lambda: isinstance(self.app.frame, MainWindow))
         self.assertTrue(self.controller.is_logged_in)
-        # the fingerprint box really shows the fingerprint (regression:
-        # a garbage-collected StringVar left it empty)
         import gc
         gc.collect()
         self.root.update()
@@ -105,7 +93,6 @@ class LoginWindowTests(unittest.TestCase):
                          self.controller.require_session().fingerprint)
         self.assertEqual(self.service.active_sessions("alice"), 1)
 
-        # logout: back to the login window, server session ended
         self.app.frame.logout()
         self.wait_until(lambda: isinstance(self.app.frame, LoginWindow))
         self.assertFalse(self.controller.is_logged_in)
@@ -142,7 +129,6 @@ class LoginWindowTests(unittest.TestCase):
 
 
 class _NoDestroy:
-    """Lets app.close() run without destroying the shared test root."""
 
     def __init__(self, root):
         self._root = root

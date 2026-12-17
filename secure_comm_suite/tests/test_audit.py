@@ -1,5 +1,3 @@
-"""Tests for the security audit log (audit.py) and its use in AuthService."""
-
 import os
 import re
 import shutil
@@ -36,7 +34,7 @@ class AuditLogTests(unittest.TestCase):
         self.assertRegex(line, LINE_RE)
         self.assertTrue(line.endswith(
             "LOGIN_FAIL reason=wrong_password user=alice"))
-        self.assertNotIn("conn=", line)                 # None fields left out
+        self.assertNotIn("conn=", line)
 
     def test_appends_and_keeps_old_lines(self):
         self.log.record("A_EVENT", user="a")
@@ -67,7 +65,6 @@ class AuditLogTests(unittest.TestCase):
             self.log.record("OK", **{"Bad Key": 1})
 
     def test_write_failure_does_not_raise(self):
-        # the log path is a directory, so opening it for writing fails
         os.makedirs(self.log.path)
         self.log.record("LOGIN_OK", user="alice")
         self.assertEqual(self.log.write_errors, 1)

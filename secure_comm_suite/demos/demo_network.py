@@ -1,13 +1,3 @@
-"""Demo of network communication (Phase 4 report, Mai): framing, the
-secure channel handshake, what an eavesdropper sees, replay and tamper
-attacks on frames, server-key pinning, bad input and dropped connections.
-
-Everything runs on 127.0.0.1 in temporary folders, so the demo needs no
-running server and changes no files of the project.
-
-    py -m demos.demo_network
-"""
-
 import base64
 import json
 import os
@@ -34,12 +24,10 @@ server_log = []
 
 
 class Eavesdropper:
-    """A machine in the middle of the LAN: forwards every frame and keeps a
-    copy. It can also replay or tamper with client frame number `target`."""
 
     def __init__(self, server_port, action=None, target=None):
         self.server_port, self.action, self.target = server_port, action, target
-        self.frames = []                       # (direction, frame)
+        self.frames = []
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(1)
@@ -62,7 +50,7 @@ class Eavesdropper:
                 mine = direction == "client->server" and n == self.target
                 if mine and self.action == "tamper":
                     ct = bytearray(base64.b64decode(frame["ct"]))
-                    ct[-1] ^= 0x01             # flip one bit
+                    ct[-1] ^= 0x01
                     frame = dict(frame, ct=base64.b64encode(ct).decode())
                 dst.sendall(encode_frame(frame))
                 if mine and self.action == "replay":
@@ -110,7 +98,6 @@ try:
     print("NETWORK COMMUNICATION DEMONSTRATION")
     print("=" * 64)
 
-    # ------------------------------------------------------------------
     print("\n[1] FRAMING: 4-BYTE LENGTH + UTF-8 JSON")
     frame = encode_frame({"type": "LOGOUT"})
     print("  message            = {'type': 'LOGOUT'}")
@@ -119,7 +106,6 @@ try:
     print("  length header      =", struct.unpack(">I", frame[:4])[0],
           "bytes (big-endian), limit 1 MiB")
 
-    # ------------------------------------------------------------------
     print("\n[2] SERVER START AND SECURE CHANNEL HANDSHAKE")
     server_key = generate_keypair()
     service = auth.AuthService(os.path.join(work, "server_data",
@@ -145,7 +131,6 @@ try:
     print("  after close, K_ch  =", bytes(key_buffer).hex(),
           "(wiped)")
 
-    # ------------------------------------------------------------------
     print("\n[3] WHAT AN EAVESDROPPER SEES (demo step 7)")
     spy = Eavesdropper(server.port)
     t = secure_transport(spy.port, known, f"127.0.0.1:{server.port}")
@@ -166,7 +151,6 @@ try:
                                  "YES" if secret.encode() in wire else "no"))
     t.close()
 
-    # ------------------------------------------------------------------
     print("\n[4] REPLAY ATTACK: A CAPTURED FRAME SENT AGAIN (demo step 9)")
     spy = Eavesdropper(server.port, "replay", target=2)
     t = secure_transport(spy.port, known, f"127.0.0.1:{server.port}")
@@ -180,7 +164,6 @@ try:
           lost.get(timeout=5)[:40])
     t.close()
 
-    # ------------------------------------------------------------------
     print("\n[5] TAMPER ATTACK: ONE BIT OF CIPHERTEXT FLIPPED")
     server_log.clear()
     spy = Eavesdropper(server.port, "tamper", target=2)
@@ -193,7 +176,6 @@ try:
           .split("failed: ", 1)[-1][:-1])
     t.close()
 
-    # ------------------------------------------------------------------
     print("\n[6] FAKE SERVER WITH ANOTHER KEY (man in the middle)")
     fake_key = generate_keypair()
     fake = RelayServer(service, "127.0.0.1", 0,
@@ -210,7 +192,6 @@ try:
     t.close()
     fake.stop()
 
-    # ------------------------------------------------------------------
     print("\n[7] BAD INPUT FROM A CLIENT")
     s = socket.create_connection(("127.0.0.1", server.port), timeout=5)
     s.sendall(encode_frame({"type": "LOGIN", "username": "alice"}))
@@ -219,12 +200,12 @@ try:
 
     s = socket.create_connection(("127.0.0.1", server.port), timeout=5)
     ch = ClientChannel(f"127.0.0.1:{server.port}", known)
-    ch.handshake(s)                            # a proper client ...
+    ch.handshake(s)
     body = b"{not json"
     s.sendall(struct.pack(">I", len(body)) + body)
     print("  broken JSON after handshake ->", ch.unwrap(recv_frame(s))["code"],
           "(connection kept)")
-    s.sendall(struct.pack(">I", 1024 ** 3))    # ... then claims 1 GB
+    s.sendall(struct.pack(">I", 1024 ** 3))
     print("  header claims 1 GB          ->", ch.unwrap(recv_frame(s))["code"],
           "(connection closed)")
     try:
@@ -233,7 +214,6 @@ try:
         print("  memory allocated for it     -> none (rejected from the header)")
     s.close()
 
-    # ------------------------------------------------------------------
     print("\n[8] SERVER GOES DOWN")
     t = secure_transport(server.port, known)
     lost = queue.Queue()

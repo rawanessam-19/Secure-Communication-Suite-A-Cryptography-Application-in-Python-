@@ -1,5 +1,3 @@
-"""Tests for credential validation, user registration and login verification."""
-
 import json
 import os
 import shutil
@@ -16,7 +14,6 @@ PASSWORD = "Alice#Pass2026"
 
 
 class FakeClock:
-    """Manual clock so lockout tests do not have to wait 5 minutes."""
 
     def __init__(self):
         self.now = 1000.0
@@ -49,7 +46,6 @@ class CredentialValidationTests(unittest.TestCase):
             self.assertIn(text, str(ctx.exception))
 
     def test_trailing_newline_username_rejected(self):
-        # "$" in a regex also matches before a final newline
         for name in ("alice\n", "alice\r\n", "\nalice", "ali\nce"):
             with self.assertRaises(auth.CredentialError, msg=repr(name)):
                 auth.validate_username(name)
@@ -172,15 +168,13 @@ class LoginTests(AuthServiceTestCase):
         for _ in range(4):
             self.assertGenericFailure("alice", "wrong#Pass1")
         self.assertFalse(self.service.is_locked("alice"))
-        self.assertGenericFailure("alice", "wrong#Pass1")      # 5th failure
+        self.assertGenericFailure("alice", "wrong#Pass1")
         self.assertTrue(self.service.is_locked("alice"))
 
-        # even the correct password is refused while locked
         with self.assertRaises(auth.AccountLockedError) as ctx:
             self.service.verify_login("alice", PASSWORD)
         self.assertIn("5 minutes", str(ctx.exception))
 
-        # lock expires after 5 minutes
         self.clock.now += auth.LOCKOUT_SECONDS - 1
         self.assertTrue(self.service.is_locked("alice"))
         self.clock.now += 1
@@ -215,7 +209,7 @@ class LoginTests(AuthServiceTestCase):
     def test_damaged_record_fails_closed(self):
         with open(self.users_file, encoding="utf-8") as f:
             data = json.load(f)
-        data["users"]["alice"]["iterations"] = 1000      # weakened record
+        data["users"]["alice"]["iterations"] = 1000
         with open(self.users_file, "w", encoding="utf-8") as f:
             json.dump(data, f)
         self.service = self.new_service()
@@ -224,7 +218,6 @@ class LoginTests(AuthServiceTestCase):
 
 
 class LockoutPersistenceTests(AuthServiceTestCase):
-    """The lockout state of registered accounts is saved in users.json."""
 
     def setUp(self):
         super().setUp()
@@ -261,7 +254,6 @@ class LockoutPersistenceTests(AuthServiceTestCase):
         with self.assertRaises(auth.AccountLockedError):
             restarted.verify_login("alice", PASSWORD)
 
-        # and it still ends on time after the restart
         self.clock.now += auth.LOCKOUT_SECONDS
         self.assertFalse(restarted.is_locked("alice"))
         self.assertTrue(restarted.verify_login("alice", PASSWORD))
@@ -270,7 +262,7 @@ class LockoutPersistenceTests(AuthServiceTestCase):
         for _ in range(auth.MAX_FAILED_ATTEMPTS - 1):
             self.fail()
         restarted = self.new_service()
-        self.fail(restarted)                         # 5th failure overall
+        self.fail(restarted)
         self.assertTrue(restarted.is_locked("alice"))
 
     def test_success_and_expiry_reset_saved_state(self):
@@ -339,8 +331,6 @@ class LockoutPersistenceTests(AuthServiceTestCase):
             self.new_service()
 
     def test_failed_login_does_same_file_work_for_unknown_user(self):
-        """A real account's failure rewrites users.json; an unknown name
-        must do the same write, or the slower reply reveals the account."""
         writes = []
         real_save = auth._save_users
 
@@ -356,7 +346,6 @@ class LockoutPersistenceTests(AuthServiceTestCase):
                 self.assertEqual(len(writes), auth.MAX_FAILED_ATTEMPTS,
                                  msg=user)
 
-            # lock expiry is also one write for each
             self.clock.now += auth.LOCKOUT_SECONDS
             for user in ("alice", "mallory"):
                 writes.clear()
@@ -367,9 +356,8 @@ class LockoutPersistenceTests(AuthServiceTestCase):
             self.assertNotIn("mallory", f.read())
 
     def test_save_failure_still_refuses_login(self):
-        # point the service at a path whose "folder" is a file: writing fails
         self.service._path = os.path.join(self.users_file, "x.json")
-        self.fail()                                  # LoginError, no crash
+        self.fail()
         self.assertTrue(any("STORE_ERROR" in line
                             for line in self.service.audit.read_lines()))
 
@@ -395,9 +383,9 @@ class SessionTokenTests(AuthServiceTestCase):
     def test_login_returns_random_url_safe_token(self):
         token = self.login()
         self.assertIsInstance(token, str)
-        self.assertGreaterEqual(len(token), 43)          # 32 random bytes
+        self.assertGreaterEqual(len(token), 43)
         self.assertRegex(token, r"^[A-Za-z0-9_-]+$")
-        self.assertNotEqual(token, self.login())         # fresh every login
+        self.assertNotEqual(token, self.login())
 
     def test_valid_token_returns_username(self):
         token = self.login("conn-1")
@@ -416,8 +404,8 @@ class SessionTokenTests(AuthServiceTestCase):
 
     def test_token_bound_to_its_connection_and_revoked_on_misuse(self):
         token = self.login("conn-1")
-        self.assertRejected(token, "conn-2")             # stolen token
-        self.assertRejected(token, "conn-1")             # now revoked
+        self.assertRejected(token, "conn-2")
+        self.assertRejected(token, "conn-1")
 
     def test_bound_token_needs_connection_id(self):
         token = self.login("conn-1")
@@ -427,7 +415,7 @@ class SessionTokenTests(AuthServiceTestCase):
         token = self.login()
         self.assertTrue(self.service.logout(token))
         self.assertRejected(token)
-        self.assertFalse(self.service.logout(token))     # second logout no-op
+        self.assertFalse(self.service.logout(token))
         self.assertFalse(self.service.logout(None))
 
     def test_disconnect_ends_sessions_of_that_connection_only(self):
@@ -442,7 +430,6 @@ class SessionTokenTests(AuthServiceTestCase):
         token = self.login()
         self.clock.now += auth.SESSION_IDLE_SECONDS - 1
         self.assertEqual(self.service.validate_token(token), "alice")
-        # using the token reset the timer
         self.clock.now += auth.SESSION_IDLE_SECONDS - 1
         self.assertEqual(self.service.validate_token(token), "alice")
         self.clock.now += auth.SESSION_IDLE_SECONDS

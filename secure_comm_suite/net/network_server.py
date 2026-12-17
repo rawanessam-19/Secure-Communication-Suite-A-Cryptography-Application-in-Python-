@@ -1,43 +1,3 @@
-"""
-network_server.py - TCP side of the relay server (CSE461, Phase 4;
-SDD Section 3.4 Table 3 "ClientHandler", Section 4.6, Table 13)
-
-    server = RelayServer(auth_service, "0.0.0.0", 5050).start()
-    ...
-    server.stop()
-
-The server listens on one TCP port. For every client it accepts, it starts
-a ClientHandler thread that reads frames with recv_frame(), answers each
-request with one reply frame, and cleans up when the client leaves.
-
-What is handled in this step
-    REGISTER, LOGIN, LOGOUT  -> handle_auth_request() (auth/auth_requests.py)
-                                with this connection's id, so a session
-                                token only works on the connection that
-                                logged in.
-    any other type           -> ERROR "unsupported" for now. Public-key
-                                lookups (GET_PUBKEY) and routing of CHAT,
-                                KEY_SHARE and FILE_CHUNK to other users are
-                                added with the router in the next step.
-
-Input handling (SDD 4.6, Table 16; SRS 5.3 and Section 8)
-    - malformed frame (bad JSON, no "type", empty): discarded and answered
-      with ERROR bad_request; the connection stays open because the whole
-      frame was read, so the next one starts at the right place;
-    - oversized frame (> 1 MiB): answered with ERROR frame_too_large, then
-      the connection is closed (its body was never read);
-    - idle clients are kept: a socket timeout only re-checks for shutdown;
-    - a dropped client ends all of its sessions (end_connection), so a
-      stolen token cannot be used after the owner disconnects.
-
-Secure channel: channel_factory is called once per client and returns a
-fresh secure_channel.ServerChannel. The handler runs its handshake
-(HELLO / SERVER_HELLO / CHANNEL_KEY / CHANNEL_OK) before reading any
-request; a client that skips or fails it gets a plain ERROR
-handshake_failed and is disconnected. After that every frame is a SEC
-frame, and a frame that fails the channel check closes the connection.
-"""
-
 import itertools
 import socket
 import threading
@@ -47,8 +7,8 @@ from storage.message_store import MessageStore
 from net.network_client import (DEFAULT_PORT, SOCKET_TIMEOUT, FrameTooLargeError,
                             ProtocolError, encode_frame, recv_frame)
 
-DEFAULT_BIND_HOST = "0.0.0.0"      # all interfaces: reachable on the LAN
-MAX_CLIENTS = 50                   # refuse more, so threads cannot pile up
+DEFAULT_BIND_HOST = "0.0.0.0"
+MAX_CLIENTS = 50
 AUTH_TYPES = frozenset({"REGISTER", "LOGIN", "LOGOUT"})
 
 
@@ -57,7 +17,6 @@ def _error(code, message):
 
 
 class ClientHandler(threading.Thread):
-    """Serves one connected client (one thread per client)."""
 
     def __init__(self, server, sock, address, connection_id, channel=None):
         super().__init__(name=f"ClientHandler-{connection_id}", daemon=True)
@@ -66,12 +25,9 @@ class ClientHandler(threading.Thread):
         self.address = address
         self.connection_id = connection_id
         self.channel = channel
-        self._send_lock = threading.Lock()   # router will also send here
+        self._send_lock = threading.Lock()
 
-    # ---- sending ---------------------------------------------------------
     def send(self, message):
-        """Send one message to this client. Returns False if it failed
-        (the client is gone; the receive loop will clean up)."""
         with self._send_lock:
             try:
                 frame = self.channel.wrap(message) if self.channel else message
@@ -80,7 +36,6 @@ class ClientHandler(threading.Thread):
             except Exception:
                 return False
 
-    # ---- main loop -------------------------------------------------------
     def run(self):
         self.server.log(f"connected    {self.connection_id}")
         reason = "client disconnected"
@@ -89,9 +44,9 @@ class ClientHandler(threading.Thread):
                                                     "handshake"):
                 try:
                     self.channel.handshake(self.sock)
-                except Exception as exc:        # bad or no handshake
+                except Exception as exc:
                     reason = f"handshake failed: {exc}"
-                    try:                        # plain: no key yet
+                    try:
                         self.sock.sendall(encode_frame(_error(
                             "handshake_failed",
                             "Secure channel handshake failed")))
@@ -103,7 +58,7 @@ class ClientHandler(threading.Thread):
                 try:
                     frame = recv_frame(self.sock)
                 except TimeoutError:
-                    continue                        # idle client is fine
+                    continue
                 except FrameTooLargeError:
                     self.send(_error("frame_too_large",
                                      "The message is too large"))
@@ -118,13 +73,11 @@ class ClientHandler(threading.Thread):
                     message = self.channel.unwrap(frame) if self.channel \
                         else frame
                 except Exception as exc:
-                    # tampered, replayed or reflected frame, or wrong key
                     reason = f"channel check failed: {exc}"
                     return
                 reply = self.handle(message)
                 if reply is not None and not self.send(reply):
                     return
-                # Push queued messages only after AUTH_OK has been written.
                 if (isinstance(message, dict) and message.get("type") == "LOGIN"
                         and isinstance(reply, dict) and reply.get("type") == "AUTH_OK"):
                     username = self.server.auth_service.validate_token(
@@ -134,7 +87,6 @@ class ClientHandler(threading.Thread):
             self.server.client_finished(self, reason)
 
     def handle(self, message):
-        """Return the reply for one request (or None for no reply)."""
         if not isinstance(message, dict):
             return _error("bad_request", "Malformed request")
 
@@ -210,8 +162,6 @@ class ClientHandler(threading.Thread):
                 sender, recipient, body, message_id, reply_to,
                 message_hash, signature, signature_algorithm
             )
-            # Online delivery is an optimization. The durable mailbox remains
-            # pending until the recipient explicitly acknowledges the message.
             target = self.server.get_online(recipient)
             if target is not None:
                 self.server.deliver_pending(target, recipient)
@@ -281,17 +231,14 @@ class ClientHandler(threading.Thread):
             if not ok:
                 return _error("forbidden", "Only the original sender can delete this message for everyone.")
             participants = self.server.message_store.participants(message_id)
-            # The requester receives the normal request/reply frame below.
-            # Push the tombstone only to the other participant; otherwise the
-            # requester can consume the push as the reply and leave the actual
-            # reply queued for the next request.
             for participant in participants:
                 if participant == username:
                     continue
                 target = self.server.get_online(participant)
                 if target is not None:
                     target.send({"type": "MESSAGE_DELETED",
-                                 "message_id": message_id, "scope": "everyone"})
+                                 "message_id": message_id, "scope": "everyone",
+                                 "push": True})
             return {"type": "MESSAGE_DELETED", "message_id": message_id,
                     "scope": "everyone"}
 
@@ -315,7 +262,7 @@ class ClientHandler(threading.Thread):
     def close(self):
         destroy = getattr(self.channel, "destroy", None)
         if destroy is not None:
-            destroy()                               # wipe K_ch
+            destroy()
         try:
             self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -371,7 +318,6 @@ class RelayServer:
             return self._online_users.get(username.casefold())
 
     def deliver_pending(self, handler, username):
-        """Push pending messages; they remain queued until CHAT_ACK."""
         for item in self.message_store.pending(username):
             packet = {
                 "type": "CHAT",
@@ -388,15 +334,12 @@ class RelayServer:
                 self.unregister_online(handler)
                 break
 
-    # ---- start / stop ----------------------------------------------------
     def start(self):
-        """Bind, listen and start accepting clients. Returns self. If port
-        is 0 the OS picks a free port, and self.port is set to it."""
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):       # Windows
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             listener.setsockopt(socket.SOL_SOCKET,
                                 socket.SO_EXCLUSIVEADDRUSE, 1)
-        else:                                            # quick restart
+        else:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             listener.bind((self.host, self.port))
@@ -404,7 +347,7 @@ class RelayServer:
         except OSError:
             listener.close()
             raise
-        listener.settimeout(1.0)            # so stop() is noticed quickly
+        listener.settimeout(1.0)
         self._listener = listener
         self.port = listener.getsockname()[1]
         self._accept_thread = threading.Thread(
@@ -414,13 +357,10 @@ class RelayServer:
         return self
 
     def stop(self):
-        """Stop accepting, disconnect every client and end their sessions."""
         self.stopping = True
         if self._listener is not None:
             self._listener.close()
 
-        # The accept loop may have registered a handler just before shutdown
-        # but not started its thread yet. Wait for that loop before joining.
         if self._accept_thread is not None:
             self._accept_thread.join(timeout=2)
 
@@ -428,7 +368,6 @@ class RelayServer:
         for handler in handlers:
             handler.close()
         for handler in handlers:
-            # join() raises when called before Thread.start().
             if handler.ident is not None:
                 handler.join(timeout=2)
         self.log("stopped")
@@ -439,7 +378,6 @@ class RelayServer:
     def __exit__(self, *exc):
         self.stop()
 
-    # ---- accepting clients -----------------------------------------------
     def _accept_loop(self):
         while not self.stopping:
             try:
@@ -447,7 +385,7 @@ class RelayServer:
             except TimeoutError:
                 continue
             except OSError:
-                return                              # listener closed
+                return
             sock.settimeout(self.timeout)
             connection_id = f"{address[0]}:{address[1]}#{next(self._ids)}"
             with self._lock:
@@ -470,11 +408,9 @@ class RelayServer:
             handler.start()
 
     def client_finished(self, handler, reason):
-        """Called by a ClientHandler when its client leaves."""
         self.unregister_online(handler)
         with self._lock:
             self._clients.discard(handler)
-        # ends every session that was logged in on this connection
         self.auth_service.end_connection(handler.connection_id)
         handler.close()
         self.log(f"disconnected {handler.connection_id} ({reason})")

@@ -1,8 +1,3 @@
-"""Demo of contact pinning / trust on first use (Phase 3 report).
-
-Alice's client receives Bob's public key from the server directory. Later a
-compromised server hands out Mallory's key under Bob's name."""
-
 import json
 import os
 import shutil
@@ -13,7 +8,7 @@ from crypto.errors import KeyWrapError
 from crypto.hashing import fingerprint
 from crypto.public_key import export_public, generate_keypair
 
-base = tempfile.mkdtemp()          # plays the role of client_data/
+base = tempfile.mkdtemp()
 alice, bob, mallory = generate_keypair(), generate_keypair(), generate_keypair()
 
 print("=" * 64)

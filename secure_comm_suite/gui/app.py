@@ -1,6 +1,3 @@
-
-"""SecureChat application shell."""
-
 import queue
 import tkinter as tk
 from tkinter import ttk

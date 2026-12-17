@@ -1,52 +1,3 @@
-"""
-secure_channel.py - Client-server secure channel (CSE461, Phase 4;
-SDD Section 4.6 Tables 12 and 13, Section 5 Table 15, Table 16)
-
-Protects everything between a client and the relay server (passwords,
-tokens, usernames, routing fields) against eavesdropping, tampering and
-replay. Chat messages get a second, end-to-end layer on top (K_AB).
-
-Handshake (plain frames, once per TCP connection)
-
-    client                                         server
-    HELLO {version}                       ->
-                                          <-       SERVER_HELLO {version,
-                                                     server_public_key}
-    check the server key against the pinned
-    fingerprint (trust on first use)
-    K_ch = 16 random bytes
-    CHANNEL_KEY {wrapped_key =
-      RSA-OAEP(server public key, K_ch)}  ->
-                                                   K_ch = RSA-OAEP decrypt
-                                          <-       SEC(CHANNEL_OK)
-
-  CHANNEL_OK is not in SDD Table 13: it is key confirmation. Only the real
-  server can unwrap K_ch, so a valid CHANNEL_OK proves the client is
-  talking to the owner of the pinned key before any password is sent.
-
-After the handshake every frame is (SDD 4.6)
-
-    {"type": "SEC", "seq": n, "nonce": b64, "ct": b64, "tag": b64}
-
-  ct is AES-128-EAX(K_ch) of the inner JSON message. The associated data
-  is  b"SCS-SEC|<direction>|<seq>"  with direction "c2s" or "s2c", so the
-  sequence number cannot be changed and a frame cannot be reflected back
-  to its sender. Each direction counts from 1 and the receiver accepts
-  only seq greater than the last one (SDD 4.6, replay protection). A frame
-  replayed on another connection fails because K_ch differs.
-
-Server authentication (SDD 4.6)
-  The client pins the server's fingerprint per "host:port" in
-  client_data/known_servers.json the first time it connects. If the server
-  ever presents another key, ServerKeyChangedError stops the connection
-  before anything is sent. A fingerprint read off the server console can
-  also be given in advance (expected_fingerprint) to skip trust on first
-  use.
-
-K_ch lives in memory only and is overwritten with zeros by destroy(),
-which NetworkClient and ClientHandler call when the connection closes.
-"""
-
 import base64
 import binascii
 import hmac
@@ -67,7 +18,7 @@ from crypto.public_key import (export_public, import_public, unwrap_session_key,
 from net.network_client import ProtocolError, encode_frame, recv_frame
 
 PROTOCOL_VERSION = 1
-CHANNEL_KEY_BYTES = 16                 # AES-128 (SDD Table 7)
+CHANNEL_KEY_BYTES = 16
 CLIENT_TO_SERVER = "c2s"
 SERVER_TO_CLIENT = "s2c"
 KNOWN_SERVERS_FILE = "known_servers.json"
@@ -76,15 +27,10 @@ SEC_FIELDS = frozenset({"type", "seq", "nonce", "ct", "tag"})
 
 
 class ChannelError(ConnectionError):
-    """The handshake failed or a SEC frame was rejected (bad tag, replay,
-    wrong format). The connection must be closed. It is a ConnectionError,
-    so AuthClient reports it like any other connection failure."""
+    pass
 
 
 class ServerKeyChangedError(AuthClientError):
-    """The server presented a different key than the pinned one: possibly
-    a man-in-the-middle. It is an AuthClientError so the login window shows
-    this warning instead of a generic "could not reach the server"."""
 
     def __init__(self, server, pinned, presented):
         super().__init__(
@@ -115,13 +61,7 @@ def _same_fp(a, b):
     return hmac.compare_digest(norm(a), norm(b))
 
 
-# ==========================================================================
-# Record layer: SEC frames under K_ch
-# ==========================================================================
 class SecureChannel:
-    """Encrypts outgoing and decrypts incoming messages once a handshake
-    has set the key. Used through wrap()/unwrap() by NetworkClient and
-    ClientHandler (the same interface as their channel hook)."""
 
     def __init__(self, send_direction, receive_direction):
         self._send_dir = send_direction
@@ -129,7 +69,7 @@ class SecureChannel:
         self._key = None
         self._send_seq = 0
         self._recv_seq = 0
-        self._lock = threading.Lock()      # several threads may send
+        self._lock = threading.Lock()
 
     @property
     def established(self):
@@ -143,7 +83,6 @@ class SecureChannel:
         return f"SCS-SEC|{direction}|{seq}".encode("ascii")
 
     def wrap(self, message):
-        """Inner message dict -> SEC frame dict."""
         if self._key is None:
             raise ChannelError("secure channel not established")
         plaintext = json.dumps(message, separators=(",", ":"),
@@ -157,9 +96,6 @@ class SecureChannel:
                 "ct": _b64(ct), "tag": _b64(tag)}
 
     def unwrap(self, frame):
-        """SEC frame dict -> inner message dict. Raises ChannelError for a
-        plain (non-SEC) frame, a bad format, an old sequence number or a
-        failed authentication tag."""
         if self._key is None:
             raise ChannelError("secure channel not established")
         if frame.get("type") != "SEC":
@@ -185,7 +121,7 @@ class SecureChannel:
                 raise ChannelError("frame failed the integrity check "
                                    "(tampered, reflected or wrong key)") \
                     from None
-            self._recv_seq = seq           # only after the tag verified
+            self._recv_seq = seq
         try:
             message = json.loads(plaintext.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
@@ -196,7 +132,6 @@ class SecureChannel:
         return message
 
     def destroy(self):
-        """Overwrite K_ch with zeros (connection closed)."""
         with self._lock:
             if self._key is not None:
                 for i in range(len(self._key)):
@@ -205,7 +140,6 @@ class SecureChannel:
 
 
 def _expect(sock, kind):
-    """Read one plain handshake frame of the given type."""
     try:
         frame = recv_frame(sock)
     except TimeoutError:
@@ -224,15 +158,7 @@ def _send_plain(sock, message):
     sock.sendall(encode_frame(message))
 
 
-# ==========================================================================
-# Client side
-# ==========================================================================
 class KnownServers:
-    """Pinned server fingerprints: client_data/known_servers.json
-    {"version": 1, "servers": {"127.0.0.1:5050":
-        {"fingerprint": "B0AC:...", "first_seen": "2026-12-09T10:00:00Z"}}}
-    A damaged file is an error, not an empty list: an empty list would
-    trust whatever key arrives next."""
 
     _lock = threading.Lock()
 
@@ -264,7 +190,7 @@ class KnownServers:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump({"version": KNOWN_SERVERS_VERSION,
                            "servers": servers}, f, indent=2)
-            os.replace(tmp, self.path)          # atomic
+            os.replace(tmp, self.path)
         except BaseException:
             try:
                 os.remove(tmp)
@@ -278,8 +204,6 @@ class KnownServers:
         return entry["fingerprint"] if entry else None
 
     def check(self, server_id, presented_fp):
-        """Pin on first use; return "new" or "match"; raise
-        ServerKeyChangedError if the key differs from the pinned one."""
         with self._lock:
             servers = self._load()
             entry = servers.get(server_id)
@@ -296,7 +220,6 @@ class KnownServers:
         return "match"
 
     def forget(self, server_id):
-        """Remove a pin (the user confirmed a new server key)."""
         with self._lock:
             servers = self._load()
             if servers.pop(server_id, None) is not None:
@@ -304,8 +227,6 @@ class KnownServers:
 
 
 class ClientChannel(SecureChannel):
-    """Client end. Create one per connection and pass it to NetworkClient
-    as channel=; NetworkClient.connect() calls handshake()."""
 
     def __init__(self, server_id, known_servers=None,
                  expected_fingerprint=None):
@@ -314,7 +235,7 @@ class ClientChannel(SecureChannel):
         self.known_servers = known_servers
         self.expected_fingerprint = expected_fingerprint
         self.server_fingerprint = None
-        self.pin_status = None             # "new", "match" or "expected"
+        self.pin_status = None
 
     def handshake(self, sock):
         _send_plain(sock, {"type": "HELLO", "version": PROTOCOL_VERSION})
@@ -331,7 +252,6 @@ class ClientChannel(SecureChannel):
             raise ChannelError(f"invalid server key: {exc}") from None
         fp = fingerprint(server_key)
 
-        # authenticate the server BEFORE sending anything secret
         if self.expected_fingerprint is not None:
             if not _same_fp(self.expected_fingerprint, fp):
                 raise ServerKeyChangedError(self.server_id,
@@ -361,12 +281,7 @@ class ClientChannel(SecureChannel):
         return fp
 
 
-# ==========================================================================
-# Server side
-# ==========================================================================
 class ServerChannel(SecureChannel):
-    """Server end. RelayServer(channel_factory=lambda: ServerChannel(key))
-    gives every client its own; ClientHandler calls handshake() first."""
 
     def __init__(self, server_key):
         super().__init__(SERVER_TO_CLIENT, CLIENT_TO_SERVER)

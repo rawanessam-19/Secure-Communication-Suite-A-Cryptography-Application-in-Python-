@@ -1,6 +1,3 @@
-
-"""Secure Communication Suite - Relay Server Entry Point."""
-
 import os
 import logging
 

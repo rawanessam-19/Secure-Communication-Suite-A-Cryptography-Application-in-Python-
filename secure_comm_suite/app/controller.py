@@ -1,6 +1,3 @@
-
-"""Session controller for the Secure Communication Suite."""
-
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -18,7 +15,7 @@ REASON_EXPIRED = "expired"
 
 
 class NotLoggedInError(Exception):
-    """Raised when an operation requires an active session."""
+    pass
 
 
 class SessionController:
@@ -105,12 +102,11 @@ class SessionController:
         with self._lock:
             self.session = session
             self.session_keys = session_keys
-            self.message_service = None     # created on first use
+            self.message_service = None
 
         return session
 
     def _messages(self):
-        """Return the end-to-end MessageService for the current session."""
         session = self.require_session()
         with self._lock:
             if self.message_service is None:
@@ -120,12 +116,9 @@ class SessionController:
             return self.message_service
 
     def open_message(self, item):
-        """Decrypt a received or stored message for display. Call it after
-        verify_message(), which checks the signature on the ciphertext."""
         return self._messages().decrypt_item(item, self.username)
 
     def send_message(self, recipient, message, reply_to=None):
-        """Submit a message through the authenticated transport."""
 
         session = self.require_session()
 
@@ -152,8 +145,6 @@ class SessionController:
 
         transport = self.auth_client.transport
 
-        # This operation uses request(), so validate the method
-        # that is actually called.
         if not callable(getattr(transport, "request", None)):
             raise ConnectionError(
                 "The network transport does not support requests."
@@ -167,7 +158,6 @@ class SessionController:
             .replace("+00:00", "Z")
         )
 
-        # End-to-end encryption: only a pinned, matching recipient key is used.
         recipient_key = get_trusted_public_key(
             session.username, recipient, transport, self.auth_client.client_dir
         )
@@ -175,7 +165,6 @@ class SessionController:
             recipient, message, message_id, recipient_key, reply_to
         )
 
-        # Encrypt-then-sign: the signature covers the ciphertext the server stores.
         signature_data = sign_chat_message(
             session.username, recipient, message_id, encrypted_text,
             session.private_key, reply_to
@@ -223,7 +212,6 @@ class SessionController:
         }
 
     def verify_message(self, item):
-        """Verify a message only against the sender's locally trusted key pin."""
         session = self.require_session()
         if item.get("deleted_at"):
             return "Deleted message"
@@ -262,7 +250,6 @@ class SessionController:
             return "Verification failed"
 
     def acknowledge_message(self, message_id):
-        """Acknowledge a message after it is placed in the chat UI."""
 
         self.require_session()
 
@@ -282,7 +269,6 @@ class SessionController:
         })
 
     def set_message_reaction(self, message_id, emoji):
-        """Add/replace the current user's reaction, or remove it with None."""
         self.require_session()
         if not isinstance(message_id, str) or not message_id.strip():
             raise ValueError("A valid message ID is required.")
@@ -305,7 +291,6 @@ class SessionController:
         return True
 
     def delete_message(self, message_id, scope="me"):
-        """Delete a message for the current user or for both participants."""
         self.require_session()
         if not isinstance(message_id, str) or not message_id.strip():
             raise ValueError("A valid message ID is required.")
@@ -325,7 +310,6 @@ class SessionController:
         return True
 
     def get_conversation_history(self, username):
-        """Return persisted conversation history with a contact."""
 
         self.require_session()
 
@@ -379,7 +363,6 @@ class SessionController:
             messages = self.message_service
             self.message_service = None
 
-        # Destroy in-memory conversation keys.
         if keys is not None:
             keys.destroy_session_keys()
         if messages is not None:
@@ -429,5 +412,4 @@ class SessionController:
             try:
                 callback(reason)
             except Exception:
-                # A GUI listener must not interrupt session cleanup.
                 pass

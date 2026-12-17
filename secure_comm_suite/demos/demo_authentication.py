@@ -1,6 +1,3 @@
-"""Demo of the authentication module (Phase 3 report): credential rules,
-registration, login with session tokens, lockout and the audit log."""
-
 import json
 import os
 import shutil
@@ -9,7 +6,7 @@ import tempfile
 from auth import authentication as auth
 from keys import key_manager as km
 
-base = tempfile.mkdtemp()          # demo folder, deleted at the end
+base = tempfile.mkdtemp()
 users_file = os.path.join(base, "server_data", "users.json")
 service = auth.AuthService(users_file)
 PASSWORD = "Alice#Pass2026"
@@ -18,7 +15,6 @@ print("=" * 64)
 print("AUTHENTICATION MODULE DEMONSTRATION")
 print("=" * 64)
 
-# --- 1. credential rules (client side, before anything is sent) -----------
 print("\n[1] CREDENTIAL RULES")
 for username, password in (("al", PASSWORD), ("alice", "short1"),
                            ("alice", "onlyletters")):
@@ -27,7 +23,6 @@ for username, password in (("al", PASSWORD), ("alice", "short1"),
     except auth.CredentialError as e:
         print(f"  {username!r:9} {password!r:15} -> {e}")
 
-# --- 2. registration ------------------------------------------------------
 print("\n[2] REGISTRATION")
 public_pem = km.create_identity("alice", PASSWORD,
                                 os.path.join(base, "client_data"))
@@ -45,7 +40,6 @@ try:
 except auth.RegistrationError as e:
     print("  register 'Alice'  -> RegistrationError:", e)
 
-# --- 3. login and session token -------------------------------------------
 print("\n[3] LOGIN AND SESSION TOKEN")
 token = service.verify_login("alice", PASSWORD, connection_id="conn-1")
 print("  correct password  -> token", token[:16] + "... (%d chars)" % len(token))
@@ -62,7 +56,6 @@ try:
 except auth.SessionError as e:
     print("  after logout      -> SessionError:", e)
 
-# --- 4. generic errors and lockout ----------------------------------------
 print("\n[4] GENERIC ERRORS AND ACCOUNT LOCKOUT")
 for user in ("mallory", "alice"):
     try:
@@ -80,13 +73,11 @@ try:
 except auth.AccountLockedError as e:
     print("  correct password  -> AccountLockedError:", e)
 
-# --- 5. private key unlocked with the same password -----------------------
 print("\n[5] PRIVATE KEY UNLOCKED AFTER LOGIN")
 key = km.load_identity("alice", PASSWORD, os.path.join(base, "client_data"))
 print("  load_identity     -> RSA-%d private key, fingerprint matches: %s"
       % (key.size_in_bits(), km.fingerprint(key) == fp))
 
-# --- 6. audit log ---------------------------------------------------------
 print("\n[6] AUDIT LOG (server_data/audit.log)")
 for line in service.audit.read_lines():
     print("  " + line)

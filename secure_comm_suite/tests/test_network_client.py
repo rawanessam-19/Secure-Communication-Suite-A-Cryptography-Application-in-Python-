@@ -1,12 +1,3 @@
-"""Tests for network_client.py (CSE461, Phase 4).
-
-Part 1: framing (SDD 4.6).
-Part 2: NetworkClient against a small fake server on 127.0.0.1.
-Part 4: messaging (send_packet, get_public_key, token, NetworkSender).
-Real sockets are used, so partial reads, closed connections and timeouts
-behave exactly as on the network.
-"""
-
 import json
 import queue
 import socket
@@ -32,7 +23,6 @@ class FramingTests(unittest.TestCase):
     def raw(self, data):
         self.a.sendall(data)
 
-    # ---- normal operation (SRS 4.3, 5.3: no data loss) -------------------
     def test_round_trip(self):
         msg = {"type": "CHAT", "from": "alice", "to": "bob", "seq": 7,
                "nonce": "MZ0pW8eL==", "ciphertext": "bU1oQ3J5", "tag": "c2Vj"}
@@ -82,7 +72,6 @@ class FramingTests(unittest.TestCase):
         self.assertEqual(len(recv_frame(self.b)["ciphertext"]), len(payload))
         t.join()
 
-    # ---- sending invalid messages (SRS 8) --------------------------------
     def test_send_refuses_non_dict(self):
         with self.assertRaises(TypeError):
             encode_frame(["LOGIN"])
@@ -93,16 +82,15 @@ class FramingTests(unittest.TestCase):
                 encode_frame(msg)
 
     def test_send_refuses_raw_bytes(self):
-        with self.assertRaises(ValueError):      # must be Base64 first
+        with self.assertRaises(ValueError):
             encode_frame({"type": "CHAT", "ciphertext": b"\x00\x01"})
 
     def test_send_refuses_oversized(self):
         with self.assertRaises(ValueError):
             encode_frame({"type": "CHAT", "ciphertext": "x" * MAX_FRAME_BYTES})
 
-    # ---- receiving invalid frames (SDD Table 16, SRS 5.3) ---------------
     def test_oversized_length_rejected_before_reading_body(self):
-        self.raw(struct.pack(">I", 1024 ** 3))   # claims 1 GB, sends nothing
+        self.raw(struct.pack(">I", 1024 ** 3))
         with self.assertRaisesRegex(ProtocolError, "limit"):
             recv_frame(self.b)
 
@@ -129,7 +117,6 @@ class FramingTests(unittest.TestCase):
             with self.assertRaises(ProtocolError):
                 recv_frame(self.b)
 
-    # ---- connection problems (SRS 5.3, UC-07) ---------------------------
     def test_peer_closed(self):
         self.a.close()
         with self.assertRaises(ConnectionError):
@@ -145,7 +132,6 @@ class FramingTests(unittest.TestCase):
         self.b.settimeout(0.2)
         with self.assertRaises(TimeoutError):
             recv_frame(self.b)
-        # the stream is still usable afterwards
         send_frame(self.a, {"type": "PING"})
         self.assertEqual(recv_frame(self.b)["type"], "PING")
 
@@ -156,12 +142,7 @@ class FramingTests(unittest.TestCase):
             recv_frame(self.b)
 
 
-# ==========================================================================
-# Part 2 - NetworkClient
-# ==========================================================================
 class FakeServer:
-    """Accepts one client and runs handler(conn, server) in a thread.
-    Every frame it receives is also kept in self.received."""
 
     def __init__(self, handler):
         self.listener = socket.socket()
@@ -198,7 +179,6 @@ class FakeServer:
 
 
 def reply_to_each(make_reply):
-    """Handler: answer every request with make_reply(request)."""
     def handler(conn, server):
         while True:
             try:
@@ -222,7 +202,6 @@ class NetworkClientTests(unittest.TestCase):
         self.client.on_disconnect(self.lost.put)
         return self.client.connect()
 
-    # ---- request / reply -------------------------------------------------
     def test_request_gets_reply(self):
         c = self.start(reply_to_each(
             lambda r: {"type": "AUTH_OK", "token": "t-" + r["username"]}))
@@ -256,7 +235,6 @@ class NetworkClientTests(unittest.TestCase):
             t.join()
         self.assertEqual(errors, [])
 
-    # ---- pushed messages go to the inbound queue -------------------------
     def test_pushed_message_goes_to_inbound(self):
         def handler(conn, server):
             send_frame(conn, {"type": "CHAT", "from": "bob", "seq": 1})
@@ -272,6 +250,18 @@ class NetworkClientTests(unittest.TestCase):
         c = self.start(handler)
         self.assertEqual(c.request({"type": "LOGIN"})["type"], "AUTH_OK")
         self.assertEqual(c.inbound.get(timeout=2)["type"], "KEY_SHARE")
+
+    def test_push_with_reply_type_is_not_taken_as_reply(self):
+        def handler(conn, server):
+            server.recv()
+            send_frame(conn, {"type": "MESSAGE_DELETED", "message_id": "m1",
+                              "scope": "everyone", "push": True})
+            send_frame(conn, {"type": "HISTORY", "messages": []})
+        c = self.start(handler)
+        self.assertEqual(c.request({"type": "GET_HISTORY"})["type"], "HISTORY")
+        pushed = c.inbound.get(timeout=2)
+        self.assertEqual(pushed["type"], "MESSAGE_DELETED")
+        self.assertTrue(pushed["push"])
 
     def test_unrequested_error_goes_to_inbound(self):
         def handler(conn, server):
@@ -300,7 +290,7 @@ class NetworkClientTests(unittest.TestCase):
             n = 0
             try:
                 while True:
-                    server.recv()            # ProtocolError if frames mixed
+                    server.recv()
                     n += 1
             except (ConnectionError, OSError, ProtocolError):
                 count.put(n)
@@ -321,7 +311,7 @@ class NetworkClientTests(unittest.TestCase):
 
     def test_idle_longer_than_socket_timeout_stays_connected(self):
         def handler(conn, server):
-            time.sleep(0.6)                  # silence > socket timeout
+            time.sleep(0.6)
             reply_to_each(lambda r: {"type": "LOGOUT_OK"})(conn, server)
         c = self.start(handler, timeout=0.2)
         time.sleep(0.7)
@@ -329,14 +319,11 @@ class NetworkClientTests(unittest.TestCase):
         self.assertEqual(c.request({"type": "LOGOUT"})["type"], "LOGOUT_OK")
         self.assertTrue(self.lost.empty())
 
-    # ---- failures (SRS 5.3, UC-07) --------------------------------------
     def test_server_not_running(self):
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-        s.close()                            # nothing listens on port
-        # Linux refuses at once; Windows retries ~2 s and may time out.
-        # Either way the client must report ConnectionError.
+        s.close()
         with self.assertRaisesRegex(ConnectionError, "Could not connect"):
             NetworkClient("127.0.0.1", port, timeout=1).connect()
 
@@ -347,12 +334,12 @@ class NetworkClientTests(unittest.TestCase):
     def test_server_closes_while_request_waits(self):
         def handler(conn, server):
             server.recv()
-            conn.close()                     # no reply
+            conn.close()
         c = self.start(handler)
         start = time.monotonic()
         with self.assertRaises(ConnectionError):
             c.request({"type": "LOGIN"})
-        self.assertLess(time.monotonic() - start, 2)   # woken at once
+        self.assertLess(time.monotonic() - start, 2)
         self.assertFalse(c.connected)
         self.lost.get(timeout=2)
 
@@ -364,17 +351,17 @@ class NetworkClientTests(unittest.TestCase):
         with self.assertRaises(ConnectionError):
             c.request({"type": "LOGIN"})
         time.sleep(0.2)
-        self.assertTrue(self.lost.empty())   # reported only once
+        self.assertTrue(self.lost.empty())
 
     def test_no_reply_times_out_and_closes(self):
         def handler(conn, server):
             server.recv()
-            time.sleep(1)                    # never answers
+            time.sleep(1)
         c = self.start(handler, request_timeout=0.3)
         with self.assertRaises(TimeoutError):
             c.request({"type": "LOGIN"})
-        self.assertFalse(c.connected)        # a late reply cannot be
-        self.lost.get(timeout=2)             # mistaken for the next one
+        self.assertFalse(c.connected)
+        self.lost.get(timeout=2)
 
     def test_invalid_frame_from_server_disconnects(self):
         def handler(conn, server):
@@ -405,7 +392,7 @@ class NetworkClientTests(unittest.TestCase):
         self.assertFalse(c.connected)
         self.assertFalse(receiver.is_alive())
         time.sleep(0.2)
-        self.assertTrue(self.lost.empty())   # deliberate close: no event
+        self.assertTrue(self.lost.empty())
         with self.assertRaises(ConnectionError):
             c.send({"type": "CHAT"})
         with self.assertRaises(RuntimeError):
@@ -420,7 +407,7 @@ class NetworkClientTests(unittest.TestCase):
         done = queue.Queue()
         c.on_disconnect(lambda reason: (c.close(), done.put(True)))
         c.connect()
-        self.assertTrue(done.get(timeout=2))   # no deadlock
+        self.assertTrue(done.get(timeout=2))
 
     def test_bad_message_is_refused_before_sending(self):
         c = self.start(reply_to_each(lambda r: {"type": "AUTH_OK"}))
@@ -428,7 +415,6 @@ class NetworkClientTests(unittest.TestCase):
             c.send({"type": "CHAT", "ciphertext": b"raw"})
         self.assertTrue(c.connected)
 
-    # ---- secure channel hook ---------------------------------------------
     def test_channel_wraps_and_unwraps(self):
         class FakeChannel:
             def wrap(self, message):
@@ -460,7 +446,6 @@ class NetworkClientTests(unittest.TestCase):
         c = self.start(handler, channel=BadChannel())
         self.assertIn("channel check failed", self.lost.get(timeout=2))
 
-    # ---- works as AuthClient's transport ---------------------------------
     def test_auth_client_shows_server_message(self):
         c = self.start(reply_to_each(lambda r: {
             "type": "AUTH_FAIL", "reason": "login_failed",
@@ -475,9 +460,6 @@ class NetworkClientTests(unittest.TestCase):
             AuthClient(c).login("alice", "pw")
 
 
-# ==========================================================================
-# Part 4 - messaging
-# ==========================================================================
 CHAT = {"type": "CHAT", "to": "bob", "seq": 1, "nonce": "bm9uY2U=",
         "ciphertext": "Y2lwaGVy", "tag": "dGFn"}
 
@@ -492,8 +474,6 @@ class MessagingTests(unittest.TestCase):
         return self.transport
 
     def collecting_server(self, reply=None):
-        """Handler that answers requests with reply(req) (or nothing) and
-        puts every frame it receives into self.got."""
         self.got = queue.Queue()
 
         def handler(conn, server):
@@ -509,7 +489,6 @@ class MessagingTests(unittest.TestCase):
                 pass
         return handler
 
-    # ---- session token ---------------------------------------------------
     def test_token_added_after_login(self):
         t = self.start(self.collecting_server(
             lambda r: {"type": "AUTH_OK"} if r["type"] != "CHAT" else None))
@@ -519,12 +498,11 @@ class MessagingTests(unittest.TestCase):
         t.request({"type": "LOGOUT", "token": "own"})
         t.request({"type": "REGISTER", "username": "x"})
         frames = [self.got.get(timeout=2) for _ in range(4)]
-        self.assertNotIn("token", frames[0])               # LOGIN
-        self.assertEqual(frames[1]["token"], "tok-1")      # CHAT
-        self.assertEqual(frames[2]["token"], "own")        # not replaced
-        self.assertNotIn("token", frames[3])               # REGISTER
-        self.assertNotIn("token", CHAT)                    # caller's dict
-                                                           # unchanged
+        self.assertNotIn("token", frames[0])
+        self.assertEqual(frames[1]["token"], "tok-1")
+        self.assertEqual(frames[2]["token"], "own")
+        self.assertNotIn("token", frames[3])
+        self.assertNotIn("token", CHAT)
 
     def test_token_forgotten_when_connection_drops(self):
         t = self.start(lambda conn, server: (time.sleep(0.2),
@@ -536,7 +514,6 @@ class MessagingTests(unittest.TestCase):
         lost.get(timeout=2)
         self.assertFalse(t.has_token)
 
-    # ---- send_packet -----------------------------------------------------
     def test_send_packet_delivers(self):
         t = self.start(self.collecting_server(lambda r: {"type": "AUTH_OK"}
                                               if r["type"] == "LOGIN"
@@ -567,7 +544,6 @@ class MessagingTests(unittest.TestCase):
             t.send_packet(CHAT)
         self.assertIsNone(t.client)
 
-    # ---- get_public_key --------------------------------------------------
     def test_get_public_key(self):
         t = self.start(self.collecting_server(lambda r: {
             "type": "PUBKEY", "username": "bob", "public_key": "PEM",
@@ -592,9 +568,9 @@ class MessagingTests(unittest.TestCase):
     def test_get_public_key_bad_replies(self):
         replies = iter([
             {"type": "PUBKEY", "username": "eve", "public_key": "P",
-             "fingerprint": "F"},                       # another user
+             "fingerprint": "F"},
             {"type": "PUBKEY", "username": "bob", "public_key": "P"},
-            {"type": "AUTH_OK"},                        # wrong type
+            {"type": "AUTH_OK"},
         ])
         t = self.start(self.collecting_server(lambda r: next(replies)))
         for _ in range(3):
@@ -607,7 +583,6 @@ class MessagingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             t.get_public_key("")
 
-    # ---- one inbound queue across reconnects -----------------------------
     def test_inbound_survives_reconnect(self):
         def push(text):
             def handler(conn, server):
@@ -628,14 +603,13 @@ class MessagingTests(unittest.TestCase):
         lost = queue.Queue()
         t.on_disconnect(lost.put)
 
-        inbound = t.inbound                 # the pipeline keeps this one
+        inbound = t.inbound
         t.request({"type": "LOGIN"})
         self.assertEqual(inbound.get(timeout=2)["text"], "first")
         lost.get(timeout=2)
-        t.request({"type": "LOGIN"})        # reconnects to the 2nd server
+        t.request({"type": "LOGIN"})
         self.assertEqual(inbound.get(timeout=2)["text"], "second")
 
-    # ---- NetworkSender (SDD Table 3) -------------------------------------
     def test_network_sender_sends_in_order(self):
         t = self.start(self.collecting_server(lambda r: {"type": "AUTH_OK"}
                                               if r["type"] == "LOGIN"
@@ -660,15 +634,15 @@ class MessagingTests(unittest.TestCase):
         sender.start()
         self.addCleanup(sender.stop)
 
-        sender.outbound.put(CHAT)                    # not connected yet
+        sender.outbound.put(CHAT)
         packet, error = failed.get(timeout=2)
         self.assertIsInstance(error, ConnectionError)
 
         t.request({"type": "LOGIN"})
         self.got.get(timeout=2)
-        sender.outbound.put({"type": "LOGIN"})       # invalid packet
+        sender.outbound.put({"type": "LOGIN"})
         self.assertIsInstance(failed.get(timeout=2)[1], ValueError)
-        sender.outbound.put(dict(CHAT, seq=9))       # still working
+        sender.outbound.put(dict(CHAT, seq=9))
         self.assertEqual(self.got.get(timeout=2)["seq"], 9)
 
     def test_bad_error_callback_does_not_stop_sender(self):

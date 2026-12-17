@@ -1,6 +1,3 @@
-"""Tests for client-side registration/login (auth_client), the server-side
-request handler (auth_requests) and the SessionController."""
-
 import os
 import shutil
 import tempfile
@@ -215,13 +212,13 @@ class ControllerTests(AuthClientTestCase):
         keys = self.controller.session_keys
         keys.create_session_key("bob")
         self.assertTrue(self.controller.logout())
-        self.assertEqual(len(keys), 0)                  # K_AB wiped
+        self.assertEqual(len(keys), 0)
         self.assertIsNone(self.controller.session_keys)
         self.assertFalse(self.controller.is_logged_in)
         with self.assertRaises(auth.SessionError):
             self.service.validate_token(session.token, "conn-1")
         self.assertEqual(self.events, [REASON_LOGOUT])
-        self.assertFalse(self.controller.logout())      # second time: no-op
+        self.assertFalse(self.controller.logout())
         self.assertEqual(self.events, [REASON_LOGOUT])
 
     def test_session_expired_clears_without_server(self):

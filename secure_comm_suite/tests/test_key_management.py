@@ -1,4 +1,3 @@
-
 import base64
 import copy
 import unittest
@@ -43,7 +42,6 @@ class TestRawanPhase3(unittest.TestCase):
             "bob",
         )
 
-    # Fingerprint tests
 
     def test_trusted_fingerprint_matches(self):
         fp = fingerprint(self.alice.publickey())
@@ -73,7 +71,6 @@ class TestRawanPhase3(unittest.TestCase):
                 "1234",
             )
 
-    # Session-key sharing tests
 
     def test_session_key_sharing(self):
         session_key = get_random_bytes(16)
@@ -144,7 +141,6 @@ class TestRawanPhase3(unittest.TestCase):
                 "bob",
             )
 
-    # Envelope validation tests
 
     def test_missing_envelope_field_rejected(self):
         envelope = self.create_envelope()
@@ -233,8 +229,6 @@ class TestRawanPhase3(unittest.TestCase):
 
 
 class ReplayProtectionTests(unittest.TestCase):
-    """Key-share envelopes carry a signed timestamp and nonce; old or
-    repeated envelopes are refused."""
 
     @classmethod
     def setUpClass(cls):
@@ -283,14 +277,14 @@ class ReplayProtectionTests(unittest.TestCase):
         old = self.share()
         self.accept(old)
         self.now += 30
-        self.accept(self.share())            # rotation: new key v2
-        self.assertRefused(old, "Replayed")  # attacker resends v1
+        self.accept(self.share())
+        self.assertRefused(old, "Replayed")
 
     def test_expired_envelope_refused(self):
         envelope = self.share()
         self.now += km.MAX_ENVELOPE_AGE
         self.accept(copy.deepcopy(envelope),
-                    guard=km.ReplayGuard())   # exactly at the limit: ok
+                    guard=km.ReplayGuard())
         self.now += 1
         self.assertRefused(envelope, "expired")
 

@@ -1,10 +1,3 @@
-"""Tests for message_service.py (Phase 4, Mohammed).
-
-Unit tests for the end-to-end encryption workflow (AES-128-EAX + RSA-OAEP
-key exchange + SHA-256), and an end-to-end test over real TCP:
-SessionController -> ServerTransport -> RelayServer -> MessageStore.
-"""
-
 import json
 import os
 import shutil
@@ -64,7 +57,7 @@ class EncryptDecryptTests(unittest.TestCase):
         self.assertEqual(out["encryption_status"], STATUS_ENCRYPTED)
 
     def test_sender_can_read_own_history(self):
-        fresh_alice = service("alice", Keys.alice)       # e.g. after a new login
+        fresh_alice = service("alice", Keys.alice)
         self.assertEqual(fresh_alice.decrypt_item(item(self.text))["body"], TEXT)
 
     def test_server_sees_no_plaintext(self):
@@ -80,7 +73,7 @@ class EncryptDecryptTests(unittest.TestCase):
     def test_third_party_cannot_decrypt(self):
         eve = service("eve", Keys.eve)
         self.assertEqual(eve.decrypt_item(item(self.text))["encryption_status"], STATUS_FAILED)
-        eve_as_bob = service("bob", Keys.eve)            # right name, wrong key
+        eve_as_bob = service("bob", Keys.eve)
         self.assertEqual(eve_as_bob.decrypt_item(item(self.text))["encryption_status"], STATUS_FAILED)
 
     def test_tampered_ciphertext_rejected(self):
@@ -101,7 +94,6 @@ class EncryptDecryptTests(unittest.TestCase):
                              STATUS_FAILED)
 
     def test_inner_sha256_checked(self):
-        # Valid AES-EAX encryption whose inner digest is wrong.
         key = self.alice._session_keys.get_session_key("bob")
         inner = json.dumps({"body": TEXT, "sha256": "0" * 64}).encode()
         nonce, ct, tag = encrypt(key, inner, associated_data("alice", "bob", "m1"))
@@ -146,10 +138,10 @@ class SessionKeyTests(unittest.TestCase):
         texts = [alice.encrypt_text("bob", f"msg {i}", f"m{i}", Keys.bob.publickey())
                  for i in range(5)]
         wrapped = [parse_envelope(t)["keys"]["bob"] for t in texts]
-        self.assertEqual(len(set(wrapped[:3])), 1)        # same K_AB
-        self.assertNotEqual(wrapped[2], wrapped[3])       # rotated at the limit
+        self.assertEqual(len(set(wrapped[:3])), 1)
+        self.assertNotEqual(wrapped[2], wrapped[3])
         self.assertEqual(alice._session_keys.get_key_info("bob")["version"], 2)
-        for i, t in enumerate(texts):                     # all still readable
+        for i, t in enumerate(texts):
             self.assertEqual(bob.decrypt_item(item(t, f"m{i}"))["body"], f"msg {i}")
 
     def test_destroy_wipes_cached_keys(self):
@@ -192,7 +184,6 @@ class TrustedKeyTests(unittest.TestCase):
 
 
 class EndToEndOverTcpTests(unittest.TestCase):
-    """Two real clients exchange a message through the real relay server."""
 
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -222,7 +213,7 @@ class EndToEndOverTcpTests(unittest.TestCase):
         alice, alice_t = self.client("alice", "Alice#Pass2026")
         bob, bob_t = self.client("bob", "Bob#Pass2026x")
 
-        with self.assertRaises(UntrustedContactError):     # not pinned yet
+        with self.assertRaises(UntrustedContactError):
             alice.send_message("bob", TEXT)
 
         self.pin("alice", "bob", alice_t)
@@ -231,14 +222,12 @@ class EndToEndOverTcpTests(unittest.TestCase):
         self.assertEqual(sent["body"], TEXT)
         self.assertEqual(sent["verification_status"], "Verified")
 
-        # The server database holds only ciphertext.
         with sqlite3.connect(self.db) as db:
             stored = [row[0] for row in db.execute("SELECT body FROM messages")]
         self.assertEqual(len(stored), 1)
         self.assertTrue(is_encrypted(stored[0]))
         self.assertNotIn("Meet", stored[0])
 
-        # Bob receives it live: signature verified, then decrypted.
         deadline = time.monotonic() + 5
         packet = None
         while time.monotonic() < deadline and packet is None:
@@ -257,14 +246,12 @@ class EndToEndOverTcpTests(unittest.TestCase):
         self.assertEqual(opened["body"], TEXT)
         self.assertEqual(opened["encryption_status"], STATUS_ENCRYPTED)
 
-        # Both sides can read the stored history.
         for controller, peer in ((bob, "alice"), (alice, "bob")):
             history = controller.get_conversation_history(peer)
             self.assertEqual(history[-1]["body"], TEXT)
             self.assertEqual(history[-1]["verification_status"], "Verified")
             self.assertEqual(history[-1]["encryption_status"], STATUS_ENCRYPTED)
 
-        # Logout destroys the conversation keys and the decryption cache.
         service_ = alice.message_service
         alice.logout()
         self.assertIsNone(alice.message_service)

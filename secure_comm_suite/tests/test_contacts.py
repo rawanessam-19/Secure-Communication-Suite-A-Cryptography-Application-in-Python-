@@ -1,5 +1,3 @@
-"""Tests for contact pinning (trust on first use) in key_manager."""
-
 import json
 import os
 import shutil
@@ -37,7 +35,6 @@ class ContactPinningTests(unittest.TestCase):
         with open(self.path, encoding="utf-8") as f:
             return json.load(f)
 
-    # ----- trust on first use -------------------------------------------
     def test_first_use_pins_the_key(self):
         result = self.check("bob", self.bob_pem)
         self.assertEqual(result["status"], km.PIN_NEW)
@@ -52,7 +49,7 @@ class ContactPinningTests(unittest.TestCase):
 
     def test_same_key_matches(self):
         first = self.check("bob", self.bob_pem)
-        again = self.check("bob", self.bob_pem.decode())        # str PEM
+        again = self.check("bob", self.bob_pem.decode())
         self.assertEqual(again["status"], km.PIN_MATCH)
         self.assertEqual(again["first_seen"], first["first_seen"])
         self.assertEqual(self.check("bob", self.bob)["status"], km.PIN_MATCH)
@@ -67,7 +64,6 @@ class ContactPinningTests(unittest.TestCase):
         self.assertEqual(err.presented_fingerprint, self.mallory_fp)
         self.assertIn("CHANGED", str(err))
         self.assertIsInstance(err, CryptoError)
-        # the attacker's key was not pinned
         self.assertEqual(km.get_contact_fingerprint("alice", "bob", self.base),
                          self.bob_fp)
         with self.assertRaises(km.ContactKeyChangedError):
@@ -77,7 +73,6 @@ class ContactPinningTests(unittest.TestCase):
         self.check("bob", self.bob_pem)
         self.assertEqual(self.check("carol", self.mallory_pem)["status"],
                          km.PIN_NEW)
-        # another local user has her own contacts.json
         result = km.check_contact("dave", "bob", self.mallory_pem, self.base)
         self.assertEqual(result["status"], km.PIN_NEW)
         self.assertEqual(set(km.list_contacts("alice", self.base)),
@@ -85,11 +80,9 @@ class ContactPinningTests(unittest.TestCase):
 
     def test_pins_survive_reload(self):
         self.check("bob", self.bob_pem)
-        # new call reads the file again
         self.assertEqual(self.check("bob", self.bob_pem)["status"],
                          km.PIN_MATCH)
 
-    # ----- explicit pinning ---------------------------------------------
     def test_pin_contact_and_replace(self):
         self.assertEqual(km.pin_contact("alice", "bob", self.bob_pem,
                                         self.base), self.bob_fp)
@@ -101,7 +94,7 @@ class ContactPinningTests(unittest.TestCase):
                             replace=True)
         self.assertEqual(fp, self.mallory_fp)
         record = km.list_contacts("alice", self.base)["bob"]
-        self.assertFalse(record["verified_in_person"])   # reset on replace
+        self.assertFalse(record["verified_in_person"])
 
     def test_pin_contact_same_key_can_mark_verified(self):
         km.pin_contact("alice", "bob", self.bob_pem, self.base)
@@ -109,12 +102,10 @@ class ContactPinningTests(unittest.TestCase):
                        verified_in_person=True)
         self.assertTrue(km.list_contacts("alice", self.base)["bob"]
                         ["verified_in_person"])
-        # pinning again without the flag never downgrades it
         km.pin_contact("alice", "bob", self.bob_pem, self.base)
         self.assertTrue(km.list_contacts("alice", self.base)["bob"]
                         ["verified_in_person"])
 
-    # ----- in-person verification ---------------------------------------
     def test_mark_verified_accepts_any_fingerprint_formatting(self):
         self.check("bob", self.bob_pem)
         compact = self.bob_fp.replace(":", "").lower()
@@ -137,14 +128,12 @@ class ContactPinningTests(unittest.TestCase):
         with self.assertRaises(CryptoError):
             km.mark_contact_verified("alice", "bob", "not-hex", self.base)
 
-    # ----- lookup / removal ---------------------------------------------
     def test_get_fingerprint_and_remove(self):
         self.assertIsNone(km.get_contact_fingerprint("alice", "bob", self.base))
         self.check("bob", self.bob_pem)
         self.assertTrue(km.remove_contact("alice", "bob", self.base))
         self.assertFalse(km.remove_contact("alice", "bob", self.base))
         self.assertIsNone(km.get_contact_fingerprint("alice", "bob", self.base))
-        # after removal the next key is pinned fresh
         self.assertEqual(self.check("bob", self.mallory_pem)["status"],
                          km.PIN_NEW)
 
@@ -158,7 +147,6 @@ class ContactPinningTests(unittest.TestCase):
             envelope, self.alice, self.bob.publickey(), trusted, "alice")
         self.assertEqual(received, key)
 
-    # ----- bad input ------------------------------------------------------
     def test_invalid_keys_rejected_and_not_pinned(self):
         small = RSA.generate(1024)
         for bad in (b"junk", "", None, 42, self.bob.export_key(),

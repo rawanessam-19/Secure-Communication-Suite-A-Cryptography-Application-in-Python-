@@ -1,5 +1,3 @@
-"""Tests for the Encrypt / Decrypt page helpers (no Tkinter needed)."""
-
 import base64
 
 import pytest

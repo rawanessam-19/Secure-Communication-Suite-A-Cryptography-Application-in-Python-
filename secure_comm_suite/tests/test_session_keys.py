@@ -1,15 +1,3 @@
-"""
-tests/test_session_keys.py
-==========================
-
-Unit tests for Mohammed's part of key_manager.py
-(session key generation, rotation and destruction).
-
-Run from the project root:
-    pip install pycryptodome pytest
-    python -m pytest tests/test_session_keys.py -v
-"""
-
 import threading
 
 import pytest
@@ -33,7 +21,6 @@ def km():
     return SessionKeyManager()
 
 
-# ----- generation ---------------------------------------------------------
 def test_new_key_is_16_random_bytes():
     keys = {new_session_key() for _ in range(100)}
     assert len(keys) == 100
@@ -77,7 +64,6 @@ def test_info_has_no_key_material(km):
     assert "bob" in repr(km)
 
 
-# ----- rotation -----------------------------------------------------------
 def test_manual_rotation_gives_new_key(km):
     old = km.create_session_key("bob")
     new, packet = km.rotate_session_key("bob")
@@ -122,7 +108,6 @@ def test_default_limit_is_1000():
     assert MAX_MESSAGES_PER_KEY == 1000
 
 
-# ----- destruction --------------------------------------------------------
 def test_destroy_one_key(km):
     km.create_session_key("bob")
     km.create_session_key("carol")
@@ -142,7 +127,7 @@ def test_destroy_all_on_logout(km):
 
 def test_destroyed_key_is_zeroed(km):
     km.create_session_key("bob")
-    buffer = km._keys["bob"].key          # internal bytearray
+    buffer = km._keys["bob"].key
     km.destroy_session_keys()
     assert buffer == bytearray(SESSION_KEY_SIZE)
 
@@ -154,7 +139,6 @@ def test_rotation_zeroes_old_key(km):
     assert buffer == bytearray(SESSION_KEY_SIZE)
 
 
-# ----- threads ------------------------------------------------------------
 def test_thread_safe_counting(km):
     km.create_session_key("bob")
     workers = [threading.Thread(target=lambda: [km.record_message("bob")
@@ -167,7 +151,19 @@ def test_thread_safe_counting(km):
     assert km.get_key_info("bob")["messages"] == 500
 
 
-# ----- works with Rawan's sharing functions --------------------------------
+def test_partners_lists_current_keys_sorted(km):
+    assert km.partners() == []
+    km.create_session_key("carol")
+    km.create_session_key("bob")
+    km.create_session_key("bob")
+    assert km.partners() == ["bob", "carol"]
+    assert km.get_key_info("bob")["version"] == 2
+    km.destroy_session_key("carol")
+    assert km.partners() == ["bob"]
+    km.destroy_session_keys()
+    assert km.partners() == []
+
+
 def test_rotation_shares_key_with_partner():
     alice, bob = generate_keypair(), generate_keypair()
     alice_km, bob_km = SessionKeyManager(), SessionKeyManager()

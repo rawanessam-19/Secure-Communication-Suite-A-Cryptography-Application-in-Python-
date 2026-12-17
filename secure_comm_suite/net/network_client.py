@@ -1,58 +1,22 @@
-"""
-network_client.py - TCP message sending and receiving (CSE461, Phase 4;
-SDD Section 4.6 and Tables 3 and 13; SRS 4.3, 5.3 and Section 8)
-
-Part 1 - framing: send_frame / recv_frame (below)
-Part 2 - NetworkClient: the client's TCP connection (after the framing)
-Part 3 - ServerTransport: what main_client.py uses
-Part 4 - messaging: send_packet / get_public_key / NetworkSender (at the end)
-
-Every message on the TCP connection is one frame (SDD 4.6):
-
-    +----------------------+------------------------------------+
-    | length: 4 bytes      | body: UTF-8 JSON object            |
-    | unsigned, big-endian | {"type": "...", ...}               |
-    +----------------------+------------------------------------+
-
-    send_frame(sock, message)  writes one frame
-    recv_frame(sock)           reads exactly one frame -> dict
-
-Binary fields (keys, nonces, ciphertext, tags, signatures) are Base64
-strings inside the JSON, so a frame is always plain text.
-
-Frames larger than MAX_FRAME_BYTES (1 MiB) are refused in both directions,
-so a peer cannot make us allocate a huge buffer (SDD Table 16, "1 GB
-frame"). TCP is a byte stream, not a message stream: one recv() may return
-part of a frame or parts of two frames, so recv_exact() keeps reading until
-it has exactly the number of bytes asked for (SRS 5.3: no data loss).
-"""
-
 import json
 import queue
 import socket
 import struct
 import threading
 
-MAX_FRAME_BYTES = 1024 * 1024          # 1 MiB (SDD 4.6)
-HEADER = struct.Struct(">I")           # 4-byte unsigned big-endian length
+MAX_FRAME_BYTES = 1024 * 1024
+HEADER = struct.Struct(">I")
 
 
 class ProtocolError(Exception):
-    """The peer sent something that is not a valid frame (oversized, empty,
-    not JSON, or not an object with a "type")."""
+    pass
 
 
 class FrameTooLargeError(ProtocolError):
-    """The length header is over MAX_FRAME_BYTES. The body was not read, so
-    the stream is out of step and the connection must be closed. For any
-    other ProtocolError the whole frame was read, so the next frame starts
-    at the right place and the connection can continue (SDD 4.6: discard
-    and answer with ERROR)."""
+    pass
 
 
-# ---- encoding ------------------------------------------------------------
 def encode_frame(message):
-    """Return the bytes of one frame for a message dict."""
     if not isinstance(message, dict):
         raise TypeError("a message must be a dict")
     if not isinstance(message.get("type"), str) or not message["type"]:
@@ -61,7 +25,6 @@ def encode_frame(message):
         body = json.dumps(message, separators=(",", ":"),
                           ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (TypeError, ValueError) as exc:
-        # e.g. raw bytes in a field: they must be Base64-encoded first
         raise ValueError(f"message cannot be sent as JSON: {exc}") from None
     if len(body) > MAX_FRAME_BYTES:
         raise ValueError(f"message is {len(body)} bytes; the limit is "
@@ -70,7 +33,6 @@ def encode_frame(message):
 
 
 def decode_body(body):
-    """Turn a frame body back into a message dict, or raise ProtocolError."""
     try:
         message = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -82,23 +44,11 @@ def decode_body(body):
     return message
 
 
-# ---- socket I/O ----------------------------------------------------------
 def send_frame(sock, message):
-    """Send one message. sendall() writes every byte or raises OSError.
-    If several threads share one socket, the caller must hold a lock, or
-    two frames could be interleaved."""
     sock.sendall(encode_frame(message))
 
 
 def recv_exact(sock, count, idle_ok=False):
-    """Read exactly count bytes. Raises ConnectionError if the peer closes
-    the connection first.
-
-    A socket timeout before the first byte is passed on as TimeoutError
-    only when idle_ok is True (nothing was sent yet: the line is just
-    idle). A timeout after part of a frame has been read is a
-    ConnectionError: the bytes already read would be lost and every later
-    frame would be read from the wrong position."""
     buffer = bytearray()
     while len(buffer) < count:
         try:
@@ -118,12 +68,6 @@ def recv_exact(sock, count, idle_ok=False):
 
 
 def recv_frame(sock):
-    """Read one frame and return the message dict.
-
-    Raises ConnectionError if the peer closed the connection (or stalled
-    mid-frame), ProtocolError if the frame is invalid, TimeoutError if no
-    frame started before the socket timeout. The length is checked before
-    the body is read, so an oversized frame never allocates memory."""
     (length,) = HEADER.unpack(recv_exact(sock, HEADER.size, idle_ok=True))
     if length == 0:
         raise ProtocolError("empty frame")
@@ -133,69 +77,17 @@ def recv_frame(sock):
     return decode_body(recv_exact(sock, length))
 
 
-# ==========================================================================
-# Part 2 - NetworkClient
-# ==========================================================================
-"""
-One TCP connection from the client to the relay server (SDD Table 3).
-
-    client = NetworkClient("127.0.0.1", 5050).connect()
-    reply = client.request({"type": "LOGIN", ...})   # waits for the reply
-    client.send({"type": "CHAT", ...})               # no reply expected
-    message = client.inbound.get()                   # CHAT, KEY_SHARE, ...
-    client.close()
-
-request() and close() work like LocalTransport in auth/auth_client.py, so
-AuthClient can use a NetworkClient without any change.
-
-Threads
-    NetworkReceiver (one daemon thread, started by connect()) reads every
-    frame and sorts it:
-      - replies (REPLY_TYPES) go to the request() that is waiting;
-      - everything else the server pushes (CHAT, KEY_SHARE, FILE_CHUNK,
-        an ERROR nobody asked for) goes to the inbound queue, which the
-        DecryptionWorker / controller reads.
-    Sending runs in the caller's thread (GUI background runner or the
-    NetworkSender of the pipeline). A lock makes sure two threads never
-    write into each other's frames.
-
-Request / reply matching
-    The protocol (SDD Table 13) has no request id, so only one request may
-    be waiting at a time (a lock), and the server answers in order. If the
-    reply does not come within REQUEST_TIMEOUT the connection is closed:
-    a late reply would otherwise be taken as the answer to the next
-    request.
-
-Errors (SRS 5.3, UC-07: no crash on a dropped connection)
-    request() raises ConnectionError or TimeoutError (both OSError), which
-    AuthClient turns into "Could not reach the server". When the
-    connection drops, the waiting request() is woken at once and every
-    on_disconnect callback is called with the reason. close() does not
-    call them: the caller already knows.
-
-Secure channel hook
-    channel is an optional object with wrap(message) -> frame and
-    unwrap(frame) -> message, and optionally handshake(sock), which
-    connect() runs before anything else, and destroy(), called when the
-    connection closes. secure_channel.ClientChannel provides all four
-    (SEC frames under K_ch, SDD 4.6). Without a channel, messages are sent
-    as they are (used by the tests only).
-"""
-
 DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 5050            # SDD 6.1
-SOCKET_TIMEOUT = 30            # seconds (SDD 4.6)
-REQUEST_TIMEOUT = 30           # seconds to wait for a reply
+DEFAULT_PORT = 5050
+SOCKET_TIMEOUT = 30
+REQUEST_TIMEOUT = 30
 
-# Server -> client messages that answer a request (SDD Table 13 and
-# auth/auth_requests.py). ERROR is a reply only while a request is waiting.
 REPLY_TYPES = frozenset({"AUTH_OK", "AUTH_FAIL", "REGISTER_OK", "LOGOUT_OK",
                          "PUBKEY", "HISTORY", "CHAT_ACCEPTED", "REACTION_UPDATED",
                          "MESSAGE_DELETED", "ERROR"})
 
 
 class _Disconnected:
-    """Put in the reply queue to wake a waiting request() on disconnect."""
 
     def __init__(self, reason):
         self.reason = reason
@@ -210,43 +102,29 @@ class NetworkClient:
         self.timeout = timeout
         self.request_timeout = request_timeout
         self.channel = channel
-        # pushed messages for the app; ServerTransport passes one shared
-        # queue so nothing is missed across reconnects
         self.inbound = inbound if inbound is not None else queue.Queue()
 
         self._sock = None
         self._receiver = None
         self._replies = queue.Queue()
-        self._send_lock = threading.Lock()     # one frame at a time
-        self._request_lock = threading.Lock()  # one request at a time
+        self._send_lock = threading.Lock()
+        self._request_lock = threading.Lock()
         self._state_lock = threading.Lock()
-        self._waiting = False                  # a request() wants a reply
+        self._waiting = False
         self._connected = False
         self._closing = False
         self._listeners = []
         self.disconnect_reason = None
 
-    # ---- state -----------------------------------------------------------
     @property
     def connected(self):
         with self._state_lock:
             return self._connected
 
     def on_disconnect(self, callback):
-        """callback(reason) is called once, from the receiver thread, when
-        the connection drops (not when close() is called)."""
         self._listeners.append(callback)
 
-    # ---- connecting ------------------------------------------------------
     def connect(self):
-        """Open the TCP connection and start the receiver thread.
-        Returns self.
-
-        Raises ConnectionError if the server cannot be reached. The OS
-        error underneath differs by platform (Linux refuses a closed port
-        at once; Windows retries for about 2 s and may time out first), so
-        it is always reported as ConnectionError, with the original error
-        kept as __cause__."""
         with self._state_lock:
             if self._connected:
                 raise RuntimeError("already connected")
@@ -261,8 +139,6 @@ class NetworkClient:
                 f" ({str(exc) or type(exc).__name__})") from exc
         sock.settimeout(self.timeout)
         if self.channel is not None and hasattr(self.channel, "handshake"):
-            # secure channel: runs before the receiver thread exists, so the
-            # handshake frames are read here and not routed anywhere
             try:
                 self.channel.handshake(sock)
             except BaseException as exc:
@@ -272,7 +148,7 @@ class NetworkClient:
                     raise ConnectionError(
                         f"Secure connection to {self.host}:{self.port} "
                         f"failed ({exc})") from exc
-                raise          # e.g. ServerKeyChangedError: shown as is
+                raise
         with self._state_lock:
             self._sock = sock
             self._connected = True
@@ -281,13 +157,9 @@ class NetworkClient:
         self._receiver.start()
         return self
 
-    # ---- sending ---------------------------------------------------------
     def send(self, message):
-        """Send one message that gets no direct reply (CHAT, KEY_SHARE...).
-        Raises ConnectionError if not connected or the write fails, and
-        TypeError/ValueError for a message that cannot be framed."""
         frame = self.channel.wrap(message) if self.channel else message
-        data = encode_frame(frame)              # validate before locking
+        data = encode_frame(frame)
         with self._send_lock:
             sock = self._sock
             if not self.connected or sock is None:
@@ -300,11 +172,6 @@ class NetworkClient:
                     from exc
 
     def request(self, message):
-        """Send a request and return the server's reply (a dict).
-
-        Raises ConnectionError if the connection is down or drops while
-        waiting, TimeoutError if no reply comes in time (the connection is
-        then closed, see the module notes)."""
         with self._request_lock:
             self._drain_replies()
             with self._state_lock:
@@ -330,19 +197,18 @@ class NetworkClient:
                 item = self._replies.get_nowait()
             except queue.Empty:
                 return
-            if isinstance(item, _Disconnected):   # keep the bad news
+            if isinstance(item, _Disconnected):
                 self._replies.put(item)
                 return
 
-    # ---- receiving (NetworkReceiver thread) ------------------------------
     def _receive_loop(self):
-        sock = self._sock         # own reference: close() sets _sock to None
+        sock = self._sock
         while True:
             try:
                 frame = recv_frame(sock)
             except TimeoutError:
                 if self.connected:
-                    continue                    # idle line: keep waiting
+                    continue
                 return
             except ProtocolError as exc:
                 self._connection_lost(f"invalid data from the server: {exc}")
@@ -353,22 +219,22 @@ class NetworkClient:
             try:
                 message = self.channel.unwrap(frame) if self.channel \
                     else frame
-            except Exception as exc:           # failed channel decryption
+            except Exception as exc:
                 self._connection_lost(f"channel check failed: {exc}")
                 return
             self._route(message)
 
     def _route(self, message):
         with self._state_lock:
-            is_reply = self._waiting and message.get("type") in REPLY_TYPES
+            is_reply = (self._waiting
+                        and message.get("type") in REPLY_TYPES
+                        and not message.get("push"))
         if is_reply:
             self._replies.put(message)
         else:
             self.inbound.put(message)
 
-    # ---- disconnecting ---------------------------------------------------
     def _connection_lost(self, reason):
-        """The connection broke (not a deliberate close). Runs once."""
         with self._state_lock:
             if not self._connected:
                 return
@@ -382,12 +248,10 @@ class NetworkClient:
             for callback in list(self._listeners):
                 try:
                     callback(reason)
-                except Exception:              # a bad listener must not
-                    pass                       # kill the receiver thread
+                except Exception:
+                    pass
 
     def close(self):
-        """Close the connection. Safe to call more than once and from any
-        thread, including an on_disconnect callback."""
         with self._state_lock:
             self._closing = True
             was_connected = self._connected
@@ -405,7 +269,7 @@ class NetworkClient:
     def _destroy_channel(self):
         destroy = getattr(self.channel, "destroy", None)
         if destroy is not None:
-            destroy()                          # wipe K_ch
+            destroy()
 
     def _close_socket(self):
         self._destroy_channel()
@@ -413,7 +277,7 @@ class NetworkClient:
         if sock is None:
             return
         try:
-            sock.shutdown(socket.SHUT_RDWR)    # wakes a blocked recv()
+            sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
         sock.close()
@@ -435,42 +299,7 @@ class NetworkClient:
         return f"<NetworkClient {self.host}:{self.port} {state}>"
 
 
-# ==========================================================================
-# Part 3 - ServerTransport (used by main_client.py)
-# ==========================================================================
 class ServerTransport:
-    """The transport AuthClient uses in the real client.
-
-    It connects on the first request instead of at start-up, so the login
-    window can open even when the server is not running yet, and it opens
-    a new connection after the old one dropped (e.g. the server restarted).
-    If the server cannot be reached, request() raises ConnectionError,
-    which AuthClient shows as "Could not reach the server".
-
-    on_disconnect(callback) is told when a live connection drops. The
-    server ends every session of a dropped connection, so main_client.py
-    uses this to log the user out (SessionController.session_expired).
-
-    channel_factory() is called for every new connection and must return a
-    fresh channel (secure_channel.ClientChannel): K_ch is never reused.
-
-    inbound is ONE queue for the whole life of the transport. Every
-    connection delivers its pushed messages (CHAT, KEY_SHARE, FILE_CHUNK,
-    unrequested ERROR) into it, so the DecryptionWorker keeps reading the
-    same queue after a reconnect.
-
-    Session token: after login the controller calls set_token(token).
-    From then on the token is added to every outgoing message except
-    REGISTER, LOGIN and LOGOUT (LOGOUT already carries it), because the
-    server checks it on every request (Phase 3 report, question 3). The
-    token is forgotten when the connection drops: the server has ended
-    that session.
-
-    A LOGOUT with no live connection is answered locally with LOGOUT_OK
-    instead of reconnecting: the server already ended that session when
-    the connection dropped, and closing the window should not wait for a
-    server that is gone.
-    """
 
     def __init__(self, host=DEFAULT_HOST, port=DEFAULT_PORT,
                  channel_factory=None, client_factory=None, **client_args):
@@ -488,9 +317,7 @@ class ServerTransport:
         self.inbound = queue.Queue()
         self._token = None
 
-    # ---- session token ---------------------------------------------------
     def set_token(self, token):
-        """Attach this session token to later messages (None = stop)."""
         self._token = token
 
     @property
@@ -506,7 +333,6 @@ class ServerTransport:
 
     @property
     def client(self):
-        """The current NetworkClient, or None (for the chat pipeline)."""
         with self._lock:
             return self._client
 
@@ -519,7 +345,7 @@ class ServerTransport:
         self._listeners.append(callback)
 
     def _notify(self, reason):
-        self._token = None                 # the server ended the session
+        self._token = None
         for callback in list(self._listeners):
             try:
                 callback(reason)
@@ -527,7 +353,6 @@ class ServerTransport:
                 pass
 
     def connection(self):
-        """Return a connected NetworkClient, connecting if needed."""
         with self._lock:
             if self._closed:
                 raise ConnectionError("The connection was closed")
@@ -535,9 +360,9 @@ class ServerTransport:
                 if self._client is not None:
                     self._client.close()
                 client = self._factory()
-                client.inbound = self.inbound      # one shared queue
+                client.inbound = self.inbound
                 client.on_disconnect(self._notify)
-                client.connect()           # ConnectionError if unreachable
+                client.connect()
                 self._client = client
             return self._client
 
@@ -547,33 +372,17 @@ class ServerTransport:
         return self.connection().request(self._with_token(message))
 
     def send(self, message):
-        """Send a message that gets no reply, on the CURRENT connection.
-        Unlike request() it never opens a new connection: a new connection
-        has no logged-in session, so the server would refuse the message.
-        Raises ConnectionError if not connected."""
         client = self.client
         if client is None or not client.connected:
             raise ConnectionError("Not connected to the server")
         client.send(self._with_token(message))
 
-    # ---- messaging (Part 4) ----------------------------------------------
     def send_packet(self, packet):
-        """Send one CHAT, KEY_SHARE or FILE_CHUNK packet to the server for
-        delivery to packet["to"]. Raises ValueError/TypeError for an invalid
-        packet and ConnectionError if not connected. Whether the recipient is
-        online is reported later by the server (an ERROR in inbound)."""
         check_packet(packet)
         self.send(packet)
 
 
     def get_public_key(self, username):
-        """Ask the server's directory for a user's public key (GET_PUBKEY ->
-        PUBKEY). Returns {"username", "public_key", "fingerprint"}.
-
-        The result is NOT trusted yet: the caller must check it against the
-        pinned contact fingerprint (key_manager.check_contact) before use.
-        Raises ServerRequestError if the server answers with ERROR, and
-        ConnectionError/TimeoutError on network problems."""
         _check_username(username, "username")
         reply = self.request({"type": "GET_PUBKEY", "username": username})
         kind = reply.get("type")
@@ -606,41 +415,12 @@ class ServerTransport:
             client.close()
 
 
-# ==========================================================================
-# Part 4 - messaging over the network (SDD Table 3 and Table 13)
-# ==========================================================================
-"""
-What the rest of the client uses to send and receive chat traffic. This
-code only moves packets: the CHAT / KEY_SHARE / FILE_CHUNK packets arrive
-already encrypted and signed (message_service.py), and the server routes
-them (server.py). Nothing here reads or changes their encrypted fields.
-
-    transport.send_packet(packet)        CHAT, KEY_SHARE or FILE_CHUNK
-    transport.get_public_key("bob")      -> {"username", "public_key",
-                                             "fingerprint"}
-    transport.inbound.get()              packets other users sent us
-
-    sender = NetworkSender(transport, outbound_net_q, on_error)
-    sender.start()                       SDD Table 3: reads outbound_net_q
-    sender.stop()                        (on logout)
-
-Packet contract (SDD Table 13; fields agreed with message_service.py and
-server.py):
-    CHAT        {type, to, seq, nonce, ciphertext, tag, ...}
-    KEY_SHARE   {type, to, ...envelope fields from key_manager...}
-    FILE_CHUNK  {type, to, file_id, index, total, nonce, ciphertext, tag}
-    Binary values must already be Base64 strings. "to" is the recipient's
-    username. The session token is added by the transport.
-"""
-
 RELAY_TYPES = frozenset({"CHAT", "KEY_SHARE", "FILE_CHUNK"})
 NO_TOKEN_TYPES = frozenset({"REGISTER", "LOGIN", "LOGOUT"})
 MAX_USERNAME_LENGTH = 64
 
 
 class ServerRequestError(Exception):
-    """The server answered a request with ERROR (e.g. unknown user).
-    code and message come from the server; message is safe to show."""
 
     def __init__(self, code, message):
         super().__init__(message)
@@ -654,26 +434,16 @@ def _check_username(value, field):
 
 
 def check_packet(packet):
-    """Validate an outgoing relay packet before it is sent (SRS 8).
-    Raises ValueError/TypeError with the problem."""
     if not isinstance(packet, dict):
         raise TypeError("a packet must be a dict")
     if packet.get("type") not in RELAY_TYPES:
         raise ValueError(f"not a relay packet type: {packet.get('type')!r} "
                          f"(expected one of {sorted(RELAY_TYPES)})")
     _check_username(packet.get("to"), "to")
-    encode_frame(packet)          # JSON-safe (no raw bytes) and under 1 MiB
+    encode_frame(packet)
 
 
 class NetworkSender(threading.Thread):
-    """SDD Table 3: reads packets from outbound_net_q and sends them.
-
-    Runs in its own thread so the EncryptionWorker and the GUI never wait
-    for the network. A packet that cannot be sent (invalid, or no
-    connection) is not retried: on_error(packet, error) is called so the
-    GUI can mark that message "not delivered". stop() ends the thread
-    after the packets already queued have been handled.
-    """
 
     _STOP = object()
 
@@ -695,7 +465,7 @@ class NetworkSender(threading.Thread):
                     try:
                         self.on_error(packet, exc)
                     except Exception:
-                        pass               # never let a callback kill us
+                        pass
 
     def stop(self, timeout=2):
         self.outbound.put(self._STOP)
