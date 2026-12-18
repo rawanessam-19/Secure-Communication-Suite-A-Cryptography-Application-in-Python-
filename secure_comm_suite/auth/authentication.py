@@ -10,6 +10,7 @@ import re
 import secrets
 import threading
 import time
+from collections import OrderedDict
 
 import config
 from storage.audit import AUDIT_FILE, AuditLog
@@ -236,6 +237,7 @@ class AuthService:
         self._lock = threading.Lock()
         self._users = _load_users(users_file)
         self._failures = {}
+        self._unknown_failures = OrderedDict()
         for name, record in self._users.items():
             count = record.get("failed_attempts", 0)
             until = record.get("locked_until")
@@ -308,6 +310,15 @@ class AuthService:
         return record["fingerprint"]
 
     def _seconds_locked(self, username):
+        if username not in self._users:
+            entry = self._unknown_failures.get(username)
+            if entry is None or entry[1] is None:
+                return 0
+            left = entry[1] - self._clock()
+            if left <= 0:
+                self._unknown_failures.pop(username, None)
+                return 0
+            return left
         entry = self._failures.get(username)
         if not entry or entry[1] is None:
             return 0
@@ -324,6 +335,15 @@ class AuthService:
 
     def _record_failure(self, username):
         with self._lock:
+            if username not in self._users:
+                entry = self._unknown_failures.pop(username, [0, None])
+                entry[0] += 1
+                if entry[0] >= self._max_failed:
+                    entry[1] = self._clock() + self._lockout
+                self._unknown_failures[username] = entry
+                while len(self._unknown_failures) > 1024:
+                    self._unknown_failures.popitem(last=False)
+                return entry[0] >= self._max_failed
             entry = self._failures.setdefault(username, [0, None])
             entry[0] += 1
             locked = entry[0] >= self._max_failed

@@ -14,6 +14,7 @@ from net.network_client import (NetworkClient, encode_frame, recv_frame,
                             send_frame)
 from net.network_server import RelayServer
 from crypto.message_signing import sign_chat_message
+from crypto.public_key import generate_keypair
 from storage.message_store import MessageStore
 
 PASSWORD = "Alice#Pass2026"
@@ -228,7 +229,6 @@ class ChatReplyAndReactionTests(ServerTestCase):
         bob = AuthClient(self.connect(), os.path.join(self.dir, "bob_client"))
         bob.register("bob", BOB_PASSWORD, BOB_PASSWORD)
         bob.login("bob", BOB_PASSWORD)
-
         reply = alice.transport.request({"type": "GET_PUBKEY", "username": "bob",
                                          "token": alice.login("alice", PASSWORD).token})
         self.assertEqual(reply["type"], "PUBKEY")
@@ -289,6 +289,38 @@ class ChatReplyAndReactionTests(ServerTestCase):
             "bad-reply", "charlie-message"))
         self.assertEqual(rejected["type"], "ERROR")
         self.assertEqual(rejected["code"], "bad_request")
+
+    def test_server_verifies_signed_chat_before_storage(self):
+        alice = self.auth_client()
+        alice.register("alice", PASSWORD, PASSWORD)
+        session = alice.login("alice", PASSWORD)
+        bob = AuthClient(self.connect(), os.path.join(self.dir, "bob"))
+        bob.register("bob", BOB_PASSWORD, BOB_PASSWORD)
+        bob.login("bob", BOB_PASSWORD)
+        charlie = AuthClient(self.connect(), os.path.join(self.dir, "charlie"))
+        charlie.register("charlie", "Charlie#Pass2026", "Charlie#Pass2026")
+        charlie.login("charlie", "Charlie#Pass2026")
+
+        valid = signed_chat(session, "alice", "bob", "original body", "sig-1")
+        self.assertEqual(alice.transport.request(valid)["type"], "CHAT_ACCEPTED")
+
+        body_changed = signed_chat(session, "alice", "bob", "another body", "sig-2")
+        body_changed["text"] = "tampered body"
+        wrong_recipient = signed_chat(session, "alice", "bob", "recipient test", "sig-3")
+        wrong_recipient["to"] = "charlie"
+        wrong_sender = signed_chat(session, "alice", "bob", "key test", "sig-4")
+        wrong_key = generate_keypair()
+        wrong_sender.update(sign_chat_message("alice", "bob", "sig-4", "key test", wrong_key))
+        for packet in (body_changed, wrong_recipient, wrong_sender):
+            reply = alice.transport.request(packet)
+            self.assertEqual(reply["code"], "bad_signature")
+
+        collision = signed_chat(session, "alice", "bob", "different", "sig-1")
+        reply = alice.transport.request(collision)
+        self.assertEqual(reply["code"], "bad_signature")
+        history = alice.transport.request({"type": "GET_HISTORY", "username": "bob",
+                                           "token": session.token})
+        self.assertEqual([m["message_id"] for m in history["messages"]], ["sig-1"])
 
 
 if __name__ == "__main__":

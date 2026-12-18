@@ -17,7 +17,7 @@ from crypto.public_key import export_public, generate_keypair
 from net.network_client import (NetworkClient, ServerTransport, encode_frame,
                             recv_frame, send_frame)
 from net.network_server import RelayServer
-from net.secure_channel import (CLIENT_TO_SERVER, SERVER_TO_CLIENT, ChannelError,
+from net.secure_channel import (CLIENT_TO_SERVER, SERVER_TO_CLIENT, PROTOCOL_VERSION, ChannelError,
                             ClientChannel, KnownServers, SecureChannel,
                             ServerChannel, ServerKeyChangedError)
 
@@ -182,6 +182,19 @@ class HandshakeTests(unittest.TestCase):
         self.assertEqual(again.pin_status, "match")
         self.assertNotEqual(bytes(again._key), bytes(client._key))
 
+    def test_frame_from_recorded_handshake_fails_on_fresh_handshake(self):
+        old_client = ClientChannel("srv", self.known)
+        old_server = ServerChannel(SERVER_KEY)
+        self.run_handshake(old_client, old_server.handshake)
+        recorded_sec_frame = old_client.wrap({"type": "LOGIN", "username": "alice"})
+
+        fresh_client = ClientChannel("srv", self.known)
+        fresh_server = ServerChannel(SERVER_KEY)
+        self.run_handshake(fresh_client, fresh_server.handshake)
+        self.assertNotEqual(bytes(old_client._key), bytes(fresh_client._key))
+        with self.assertRaisesRegex(ChannelError, "integrity"):
+            fresh_server.unwrap(recorded_sec_frame)
+
     def test_changed_server_key_is_refused_before_sending(self):
         self.run_handshake(ClientChannel("srv:5050", self.known),
                            ServerChannel(SERVER_KEY).handshake)
@@ -189,7 +202,8 @@ class HandshakeTests(unittest.TestCase):
 
         def impostor(sock):
             seen.append(recv_frame(sock))
-            send_frame(sock, {"type": "SERVER_HELLO", "version": 1,
+            send_frame(sock, {"type": "SERVER_HELLO", "version": PROTOCOL_VERSION,
+                              "server_nonce": base64.b64encode(b"S" * 16).decode(),
                               "server_public_key":
                                   export_public(OTHER_KEY).decode()})
             try:
@@ -218,12 +232,15 @@ class HandshakeTests(unittest.TestCase):
     def test_server_without_private_key_cannot_confirm(self):
         def mitm(sock):
             recv_frame(sock)
-            send_frame(sock, {"type": "SERVER_HELLO", "version": 1,
+            nonce = b"S" * 16
+            send_frame(sock, {"type": "SERVER_HELLO", "version": PROTOCOL_VERSION,
+                              "server_nonce": base64.b64encode(nonce).decode(),
                               "server_public_key":
                                   export_public(SERVER_KEY).decode()})
-            recv_frame(sock)
+            key_frame = recv_frame(sock)
             fake, _ = channel_pair(os.urandom(16))
             fake._send_dir = SERVER_TO_CLIENT
+            fake._handshake_binding = nonce + base64.b64decode(key_frame["client_nonce"])
             send_frame(sock, fake.wrap({"type": "CHANNEL_OK"}))
 
         with self.assertRaisesRegex(ChannelError, "integrity"):
@@ -361,6 +378,25 @@ class SystemTests(unittest.TestCase):
         client.register("alice", PASSWORD, PASSWORD)
         self.assertEqual(client.login("alice", PASSWORD).username, "alice")
         self.assertTrue(any(line.startswith("secured") for line in self.log))
+
+    def test_registration_rejects_invalid_proof_of_possession(self):
+        transport = self.secure_client()
+
+        class BadProofTransport:
+            def connection(self):
+                return transport.connection()
+
+            def request(self, message):
+                changed = dict(message)
+                if changed.get("type") == "REGISTER":
+                    changed["proof"] = base64.b64encode(b"invalid proof").decode()
+                return transport.request(changed)
+
+        client = AuthClient(BadProofTransport(), self.client_dir)
+        with self.assertRaisesRegex(AuthClientError, "proof is invalid"):
+            client.register("alice", PASSWORD, PASSWORD)
+        self.assertFalse(self.service.user_exists("alice"))
+        self.assertFalse(os.path.exists(os.path.join(self.client_dir, "alice")))
 
     def test_eavesdropper_sees_no_password_or_names(self):
         proxy = AttackerProxy(self.server.port)

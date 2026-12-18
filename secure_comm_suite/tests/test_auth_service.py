@@ -330,7 +330,7 @@ class LockoutPersistenceTests(AuthServiceTestCase):
         with self.assertRaises(auth.AuthError):
             self.new_service()
 
-    def test_failed_login_does_same_file_work_for_unknown_user(self):
+    def test_unknown_user_failures_do_not_rewrite_user_file(self):
         writes = []
         real_save = auth._save_users
 
@@ -339,18 +339,23 @@ class LockoutPersistenceTests(AuthServiceTestCase):
             real_save(path, users)
 
         with mock.patch.object(auth, "_save_users", counting_save):
-            for user in ("alice", "mallory"):
-                writes.clear()
-                for _ in range(auth.MAX_FAILED_ATTEMPTS):
-                    self.fail(user=user)
-                self.assertEqual(len(writes), auth.MAX_FAILED_ATTEMPTS,
-                                 msg=user)
+            writes.clear()
+            for _ in range(auth.MAX_FAILED_ATTEMPTS):
+                self.fail(user="alice")
+            self.assertEqual(len(writes), auth.MAX_FAILED_ATTEMPTS)
+
+            writes.clear()
+            for _ in range(auth.MAX_FAILED_ATTEMPTS):
+                self.fail(user="mallory")
+            self.assertEqual(writes, [])
 
             self.clock.now += auth.LOCKOUT_SECONDS
-            for user in ("alice", "mallory"):
-                writes.clear()
-                self.assertFalse(self.service.is_locked(user))
-                self.assertEqual(len(writes), 1, msg=user)
+            writes.clear()
+            self.assertFalse(self.service.is_locked("alice"))
+            self.assertEqual(len(writes), 1)
+            writes.clear()
+            self.assertFalse(self.service.is_locked("mallory"))
+            self.assertEqual(writes, [])
 
         with open(self.users_file, encoding="utf-8") as f:
             self.assertNotIn("mallory", f.read())

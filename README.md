@@ -160,16 +160,18 @@ Use copies of test files, not the only copy of important data.
 
 ## 7. Automated tests and demonstrations
 
-Run the whole suite (452 tests on the final revision; the GUI tests open a window and may ask you to confirm the logout dialog):
+Run the whole suite; pytest reports the current number of collected and passed tests (the GUI tests open a window and may ask you to confirm the logout dialog):
 
 ```powershell
-py -m pytest -q
+python -m pytest -q --basetemp=.pytest-run
 ```
+
+The relay binds to `127.0.0.1` by default. To listen on another interface, pass `--host`; for example, `python server_main.py --host 192.168.1.10`. Binding to `0.0.0.0` exposes the service on every interface and should only be used on a network you intend to serve.
 
 Run a single test file, for example the secure-channel tests:
 
 ```powershell
-py -m pytest tests/test_secure_channel.py -v
+python -m pytest tests/test_secure_channel.py -v --basetemp=.pytest-run
 ```
 
 Show the corrected course-skeleton encryption pipeline:

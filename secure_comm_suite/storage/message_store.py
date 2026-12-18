@@ -102,6 +102,13 @@ class MessageStore:
             row = db.execute("SELECT message_id, sender, recipient, body, sent_at, reply_to, "
                              "message_hash, signature, signature_algorithm "
                              "FROM messages WHERE message_id=?", (message_id,)).fetchone()
+            if (row["sender"].casefold() != sender.casefold()
+                    or row["recipient"].casefold() != recipient.casefold()
+                    or row["body"] != body or row["reply_to"] != reply_to
+                    or row["message_hash"] != message_hash
+                    or row["signature"] != signature
+                    or row["signature_algorithm"] != signature_algorithm):
+                raise ValueError("message ID already belongs to different content")
         return dict(row)
 
     def pending(self, recipient, limit=500):

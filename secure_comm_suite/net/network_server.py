@@ -1,15 +1,41 @@
 import itertools
 import socket
 import threading
+import time
+from collections import defaultdict, deque
 
 from auth.auth_requests import handle_auth_request
 from storage.message_store import MessageStore
 from net.network_client import (DEFAULT_PORT, SOCKET_TIMEOUT, FrameTooLargeError,
                             ProtocolError, encode_frame, recv_frame)
 
-DEFAULT_BIND_HOST = "0.0.0.0"
+DEFAULT_BIND_HOST = "127.0.0.1"
 MAX_CLIENTS = 50
 AUTH_TYPES = frozenset({"REGISTER", "LOGIN", "LOGOUT"})
+PREAUTH_DEADLINE = 30
+AUTHENTICATED_IDLE = 30 * 60
+
+
+class SlidingWindowLimiter:
+    """Thread-safe bounded sliding-window limiter with an injectable clock."""
+    def __init__(self, limit=10, window=60, clock=time.monotonic, max_keys=4096):
+        self.limit, self.window, self.clock, self.max_keys = limit, window, clock, max_keys
+        self._events = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def allow(self, key):
+        now = self.clock()
+        with self._lock:
+            events = self._events[key]
+            while events and now - events[0] >= self.window:
+                events.popleft()
+            if len(events) >= self.limit:
+                return False
+            events.append(now)
+            if len(self._events) > self.max_keys:
+                for stale in list(self._events)[:len(self._events) - self.max_keys]:
+                    del self._events[stale]
+            return True
 
 
 def _error(code, message):
@@ -26,6 +52,8 @@ class ClientHandler(threading.Thread):
         self.connection_id = connection_id
         self.channel = channel
         self._send_lock = threading.Lock()
+        self._authenticated = False
+        self._last_activity = server.clock()
 
     def send(self, message):
         with self._send_lock:
@@ -54,10 +82,16 @@ class ClientHandler(threading.Thread):
                         pass
                     return
                 self.server.log(f"secured      {self.connection_id}")
+                self._last_activity = self.server.clock()
             while not self.server.stopping:
                 try:
                     frame = recv_frame(self.sock)
                 except TimeoutError:
+                    elapsed = self.server.clock() - self._last_activity
+                    limit = AUTHENTICATED_IDLE if self._authenticated else PREAUTH_DEADLINE
+                    if elapsed >= limit:
+                        reason = "authenticated idle timeout" if self._authenticated else "authentication deadline exceeded"
+                        return
                     continue
                 except FrameTooLargeError:
                     self.send(_error("frame_too_large",
@@ -76,6 +110,12 @@ class ClientHandler(threading.Thread):
                     reason = f"channel check failed: {exc}"
                     return
                 reply = self.handle(message)
+                self._last_activity = self.server.clock()
+                if (isinstance(reply, dict) and reply.get("type") == "AUTH_OK"):
+                    self._authenticated = True
+                if (isinstance(message, dict) and message.get("type") == "LOGOUT"
+                        and isinstance(reply, dict) and reply.get("type") == "LOGOUT_OK"):
+                    self._authenticated = False
                 if reply is not None and not self.send(reply):
                     return
                 if (isinstance(message, dict) and message.get("type") == "LOGIN"
@@ -92,6 +132,30 @@ class ClientHandler(threading.Thread):
 
         kind = message.get("type")
         if kind in AUTH_TYPES:
+            if kind in {"REGISTER", "LOGIN"}:
+                ip = self.address[0] if self.address else "unknown"
+                username = message.get("username")
+                if (not self.server.ip_auth_limiter.allow(ip)
+                        or not self.server.user_auth_limiter.allow(
+                            (kind, username.casefold() if isinstance(username, str) else ""))):
+                    return _error("rate_limited", "Too many authentication attempts. Try again later.")
+            if kind == "REGISTER" and self.channel is not None:
+                try:
+                    import base64
+                    from crypto.public_key import import_public, verify_signature
+                    challenge = base64.b64decode(message.get("challenge", ""), validate=True)
+                    proof = base64.b64decode(message.get("proof", ""), validate=True)
+                    nonce = getattr(self.channel, "server_nonce", None)
+                    if (not isinstance(nonce, bytes) or challenge != nonce
+                            or len(nonce) != 16):
+                        raise ValueError
+                    data = (b"SCS-REGISTER|" + message["username"].encode("utf-8")
+                            + b"|" + nonce)
+                    if not verify_signature(data, proof,
+                                            import_public(message["public_key"])):
+                        raise ValueError
+                except Exception:
+                    return _error("bad_proof", "Registration key proof is invalid.")
             reply = handle_auth_request(
                 self.server.auth_service, message, self.connection_id
             )
@@ -156,12 +220,32 @@ class ClientHandler(threading.Thread):
             if message_id is not None and (not isinstance(message_id, str) or len(message_id) > 64):
                 return _error("bad_request", "Invalid message ID.")
 
+            if not isinstance(message_id, str) or not message_id:
+                return _error("bad_request", "A message ID is required.")
+            try:
+                from crypto.message_signing import verify_chat_message
+                from crypto.public_key import import_public
+                sender_pem = self.server.auth_service.get_public_key(sender)
+                sender_key = import_public(sender_pem)
+                signed = {"sender": sender, "recipient": recipient,
+                          "message_id": message_id, "text": body,
+                          "reply_to": reply_to, "message_hash": message_hash,
+                          "signature": signature,
+                          "signature_algorithm": signature_algorithm}
+                if not verify_chat_message(signed, sender_key):
+                    return _error("bad_signature", "Message signature is invalid.")
+            except Exception:
+                return _error("bad_signature", "Message signature is invalid.")
+
             if not self.server.message_store.can_reply(sender, recipient, reply_to):
                 return _error("bad_request", "The message you are replying to was not found.")
-            saved = self.server.message_store.save(
-                sender, recipient, body, message_id, reply_to,
-                message_hash, signature, signature_algorithm
-            )
+            try:
+                saved = self.server.message_store.save(
+                    sender, recipient, body, message_id, reply_to,
+                    message_hash, signature, signature_algorithm
+                )
+            except ValueError:
+                return _error("bad_signature", "Message ID was already used.")
             target = self.server.get_online(recipient)
             if target is not None:
                 self.server.deliver_pending(target, recipient)
@@ -274,7 +358,7 @@ class RelayServer:
     def __init__(self, auth_service, host=DEFAULT_BIND_HOST,
                  port=DEFAULT_PORT, timeout=SOCKET_TIMEOUT,
                  max_clients=MAX_CLIENTS, channel_factory=None, logger=None,
-                 message_store=None):
+                 message_store=None, clock=time.monotonic):
         self.auth_service = auth_service
         self.host = host
         self.port = port
@@ -291,6 +375,9 @@ class RelayServer:
         self._online_users = {}
         self._online_lock = threading.RLock()
         self.message_store = message_store or MessageStore()
+        self.clock = clock
+        self.ip_auth_limiter = SlidingWindowLimiter(clock=clock)
+        self.user_auth_limiter = SlidingWindowLimiter(clock=clock)
 
     def log(self, text):
         if self._logger:

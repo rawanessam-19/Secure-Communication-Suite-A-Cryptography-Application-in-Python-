@@ -6,6 +6,7 @@ from auth.auth_requests import handle_auth_request
 from crypto.errors import KeyLoadError
 from crypto.hashing import fingerprint
 from crypto.public_key import import_public
+from crypto.public_key import sign_message
 
 MAX_TOKEN_LENGTH = 128
 
@@ -102,9 +103,25 @@ class AuthClient:
         public_pem = km.create_identity(username, password, self.client_dir)
         local_fp = fingerprint(import_public(public_pem))
         try:
-            reply = self._send({"type": "REGISTER", "username": username,
-                                "password": password,
-                                "public_key": public_pem.decode("ascii")})
+            request = {"type": "REGISTER", "username": username,
+                       "password": password,
+                       "public_key": public_pem.decode("ascii")}
+            connection = getattr(self.transport, "connection", None)
+            if connection is not None:
+                net = connection()
+                nonce = getattr(getattr(net, "channel", None),
+                                "server_nonce", None)
+                if nonce is not None:
+                    import base64
+                    if not isinstance(nonce, bytes) or len(nonce) != 16:
+                        raise AuthClientError("The server registration challenge is invalid")
+                    private_key = km.load_identity(username, password,
+                                                   self.client_dir)
+                    proof = b"SCS-REGISTER|" + username.encode("utf-8") + b"|" + nonce
+                    request["proof"] = base64.b64encode(
+                        sign_message(proof, private_key)).decode("ascii")
+                    request["challenge"] = base64.b64encode(nonce).decode("ascii")
+            reply = self._send(request)
             if reply["type"] != "REGISTER_OK":
                 self._raise_for(reply)
             if reply.get("fingerprint") != local_fp:

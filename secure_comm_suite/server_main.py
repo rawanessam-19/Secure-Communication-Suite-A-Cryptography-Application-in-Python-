@@ -1,5 +1,6 @@
 import os
 import logging
+import argparse
 
 from auth import authentication as auth
 from keys import key_manager as km
@@ -15,7 +16,13 @@ SERVER_DATA = "server_data"
 SERVER_KEY_PASSPHRASE = os.environ.get("SCS_SERVER_KEY_PASSWORD")
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="SecureChat relay server")
+    parser.add_argument("--host", default=HOST,
+                        help="interface to bind (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=PORT)
+    args = parser.parse_args(argv)
+
     if not SERVER_KEY_PASSPHRASE:
         raise RuntimeError(
             "Set SCS_SERVER_KEY_PASSWORD before starting the server."
@@ -38,15 +45,15 @@ def main():
 
     server = RelayServer(
         auth_service=auth_service,
-        host=HOST,
-        port=PORT,
+        host=args.host,
+        port=args.port,
         channel_factory=lambda: ServerChannel(server_key),
         logger=print,
     )
 
     try:
         server.start()
-        print(f"\nSecureChat server listening on {HOST}:{PORT}")
+        print(f"\nSecureChat server listening on {args.host}:{server.port}")
         print("Press Ctrl+C to stop.\n")
 
         while True:

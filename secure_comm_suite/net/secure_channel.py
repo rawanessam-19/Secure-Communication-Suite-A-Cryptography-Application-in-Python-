@@ -1,6 +1,7 @@
 import base64
 import binascii
 import hmac
+import hashlib
 import json
 import os
 import tempfile
@@ -17,8 +18,9 @@ from crypto.public_key import (export_public, import_public, unwrap_session_key,
                                wrap_session_key)
 from net.network_client import ProtocolError, encode_frame, recv_frame
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 CHANNEL_KEY_BYTES = 16
+NONCE_BYTES = 16
 CLIENT_TO_SERVER = "c2s"
 SERVER_TO_CLIENT = "s2c"
 KNOWN_SERVERS_FILE = "known_servers.json"
@@ -69,6 +71,7 @@ class SecureChannel:
         self._key = None
         self._send_seq = 0
         self._recv_seq = 0
+        self._handshake_binding = b""
         self._lock = threading.Lock()
 
     @property
@@ -78,9 +81,9 @@ class SecureChannel:
     def _set_key(self, key):
         self._key = bytearray(key)
 
-    @staticmethod
-    def _aad(direction, seq):
-        return f"SCS-SEC|{direction}|{seq}".encode("ascii")
+    def _aad(self, direction, seq):
+        return (f"SCS-SEC|{direction}|{seq}|".encode("ascii")
+                + self._handshake_binding)
 
     def wrap(self, message):
         if self._key is None:
@@ -236,6 +239,7 @@ class ClientChannel(SecureChannel):
         self.expected_fingerprint = expected_fingerprint
         self.server_fingerprint = None
         self.pin_status = None
+        self.server_nonce = None
 
     def handshake(self, sock):
         _send_plain(sock, {"type": "HELLO", "version": PROTOCOL_VERSION})
@@ -243,6 +247,9 @@ class ClientChannel(SecureChannel):
         if hello.get("version") != PROTOCOL_VERSION:
             raise ChannelError(f"unsupported protocol version "
                                f"{hello.get('version')!r}")
+        self.server_nonce = _unb64(hello.get("server_nonce"), "server_nonce")
+        if len(self.server_nonce) != NONCE_BYTES:
+            raise ChannelError("server nonce must be 16 bytes")
         pem = hello.get("server_public_key")
         if not isinstance(pem, str):
             raise ChannelError("SERVER_HELLO has no server_public_key")
@@ -262,13 +269,17 @@ class ClientChannel(SecureChannel):
         self.server_fingerprint = fp
 
         key = get_random_bytes(CHANNEL_KEY_BYTES)
+        client_nonce = get_random_bytes(NONCE_BYTES)
         try:
             wrapped = wrap_session_key(key, server_key)
         except CryptoError as exc:
             raise ChannelError(f"could not wrap the channel key: {exc}") \
                 from None
-        _send_plain(sock, {"type": "CHANNEL_KEY", "wrapped_key": _b64(wrapped)})
-        self._set_key(key)
+        _send_plain(sock, {"type": "CHANNEL_KEY", "wrapped_key": _b64(wrapped),
+                           "client_nonce": _b64(client_nonce)})
+        self._handshake_binding = self.server_nonce + client_nonce
+        self._set_key(hashlib.sha256(
+            key + self.server_nonce + client_nonce).digest()[:CHANNEL_KEY_BYTES])
 
         try:
             confirm = self.unwrap(recv_frame(sock))
@@ -287,6 +298,8 @@ class ServerChannel(SecureChannel):
         super().__init__(SERVER_TO_CLIENT, CLIENT_TO_SERVER)
         self.server_key = server_key
         self._public_pem = export_public(server_key).decode("ascii")
+        self.server_nonce = None
+        self.client_nonce = None
 
     def handshake(self, sock):
         hello = _expect(sock, "HELLO")
@@ -294,9 +307,14 @@ class ServerChannel(SecureChannel):
             _send_plain(sock, {"type": "ERROR", "code": "bad_version",
                                "message": "Unsupported protocol version"})
             raise ChannelError("client sent an unsupported version")
+        self.server_nonce = get_random_bytes(NONCE_BYTES)
         _send_plain(sock, {"type": "SERVER_HELLO", "version": PROTOCOL_VERSION,
-                           "server_public_key": self._public_pem})
+                           "server_public_key": self._public_pem,
+                           "server_nonce": _b64(self.server_nonce)})
         frame = _expect(sock, "CHANNEL_KEY")
+        self.client_nonce = _unb64(frame.get("client_nonce"), "client_nonce")
+        if len(self.client_nonce) != NONCE_BYTES:
+            raise ChannelError("client nonce must be 16 bytes")
         wrapped = _unb64(frame.get("wrapped_key"), "wrapped_key")
         try:
             key = unwrap_session_key(wrapped, self.server_key)
@@ -305,5 +323,7 @@ class ServerChannel(SecureChannel):
                 from None
         if len(key) != CHANNEL_KEY_BYTES:
             raise ChannelError("channel key must be 16 bytes")
-        self._set_key(key)
+        self._handshake_binding = self.server_nonce + self.client_nonce
+        self._set_key(hashlib.sha256(
+            key + self.server_nonce + self.client_nonce).digest()[:CHANNEL_KEY_BYTES])
         _send_plain(sock, self.wrap({"type": "CHANNEL_OK"}))

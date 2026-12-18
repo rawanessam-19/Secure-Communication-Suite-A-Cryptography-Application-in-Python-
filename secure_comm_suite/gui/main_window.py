@@ -1813,9 +1813,9 @@ class MainWindow(ttk.Frame):
         ).pack(anchor="w", pady=(20, 0))
         self._label(
             card,
-            "1. Select an encrypted .scvault file.\\n"
-            "2. Review its name and size before entering the password.\\n"
-            "3. The password is verified before a restored file is written.\\n"
+            "1. Select an encrypted .scvault file.\n"
+            "2. Review its name and size before entering the password.\n"
+            "3. The password is verified before a restored file is written.\n"
             "4. After success, the restored file location is displayed.",
             muted=True
         ).pack(anchor="w", pady=(8, 0))

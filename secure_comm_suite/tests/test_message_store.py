@@ -31,8 +31,10 @@ class MessageStoreTests(unittest.TestCase):
 
     def test_duplicate_client_id_does_not_duplicate_message(self):
         self.store.save("rawan", "rawan2", "hello", "same-id")
-        self.store.save("rawan", "rawan2", "hello again", "same-id")
+        with self.assertRaisesRegex(ValueError, "already belongs"):
+            self.store.save("rawan", "rawan2", "hello again", "same-id")
         self.assertEqual(len(self.store.pending("rawan2")), 1)
+        self.assertEqual(self.store.pending("rawan2")[0]["body"], "hello")
 
     def test_reply_reference_is_persisted_in_history_and_pending(self):
         self.store.save("rawan", "rawan2", "original", "msg-original")
